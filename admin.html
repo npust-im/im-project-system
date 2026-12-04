@@ -829,6 +829,7 @@ table.stab .na{color:#b9c2c8}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="firebase-config.js"></script>
+<script src="managed-storage.js"></script>
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
 <script src="committee-simulation.js?v=all-committee"></script>
@@ -983,15 +984,8 @@ function hasFile(f){
   return !!(f&&(f.path||f.url));
 }
 
-async function urlOf(f){
-  if(f&&f.path){
-    try{
-      return await storage.ref(f.path).getDownloadURL();
-    }catch(_){
-      return null;
-    }
-  }
-  return null;
+async function urlOf(f,folder){
+  return managedStorageRef(storage,f,folder)?.getDownloadURL()||null;
 }
 
 async function downloadAs(url,filename){
@@ -1274,10 +1268,8 @@ $("#saveScoring").onclick=async()=>{
       patch[k+"Start"]=$("#"+k+"Start").value||"";
       patch[k+"Deadline"]=$("#"+k+"Deadline").value||"";
 
-      if(k[0]==="c"){
-        patch[k+"StartMs"]=ms(patch[k+"Start"]);
-        patch[k+"DeadlineMs"]=ms(patch[k+"Deadline"]);
-      }
+      patch[k+"StartMs"]=ms(patch[k+"Start"]);
+      patch[k+"DeadlineMs"]=ms(patch[k+"Deadline"]);
     });
 
     await db.doc("settings/scoring").set(patch,{merge:true});
@@ -1782,6 +1774,7 @@ $("#saveFinal").onclick=async()=>{
     await db.doc("settings/finalists").set({
       published:state.finalists.published,
       groups:state.finalists.groups,
+      uploadEligibleIds:resolveCommitteeFinalists(currentGroupList(),state.finalists.groups).map(group=>group.id),
       intro:state.finalists.intro||"",
       foot:state.finalists.foot||""
     },{merge:true});
@@ -1932,11 +1925,12 @@ $("#saveUploads").onclick=async()=>{
     };
 
     const nextCohort=$("#fNextCohort").checked;
+    const regStart=$("#fRegStart").value||"";
+    const regDeadline=$("#fRegDeadline").value||"";
     await db.doc("settings/registration").set({
       open:$("#fRegOpen").checked,
       nextCohort,
-      regStart:$("#fRegStart").value||"",
-      regDeadline:$("#fRegDeadline").value||""
+      regStart,regDeadline,regStartMs:ms(regStart),regDeadlineMs:ms(regDeadline)
     },{merge:true});
     leaderPendingCohort=nextCohort?"next":"current";
     filterLeaders();
@@ -2683,8 +2677,8 @@ $("#cdocsHost").addEventListener("click",async e=>{
   const b=e.target.closest(".cdoc-file");
   if(!b)return;
 
-  const d=CDOCS[b.closest("[data-cdoc-uid]").dataset.cdocUid]||{};
-  const u=await urlOf(d.passbook);
+  const uid=b.closest("[data-cdoc-uid]").dataset.cdocUid;
+  const u=await urlOf(CDOCS[uid]?.passbook,"committee/"+uid).catch(()=>null);
 
   if(u){
     window.open(safeUrl(u),"_blank","noopener");
@@ -3344,7 +3338,7 @@ async function downloadSingleFromMap(el,getRec){
   el.textContent="下載中…";
 
   try{
-    const url=await urlOf(f);
+    const url=await urlOf(f,"groups/"+gid);
     if(!url)throw new Error("無法取得下載連結");
     await downloadAs(url,el.dataset.dl||f.name);
   }catch(e){
@@ -3384,7 +3378,7 @@ async function zipFolder(el,getGroup,getRec){
     const dir=zip.folder(label);
 
     const files=await Promise.all(present.map(async({tag,f})=>{
-      const url=await urlOf(f);
+      const url=await urlOf(f,"groups/"+gid);
       if(!url)throw new Error("無法取得檔案連結");
 
       const response=await fetch(url);
@@ -3428,8 +3422,9 @@ async function deleteFile(gid,rk,slot){
   if(!confirm("確定刪除「"+(f.name||"檔案")+"」？此操作無法復原。"))return;
 
   try{
-    if(f.path){
-      await storage.ref(f.path).delete().catch(e=>{
+    const ref=managedStorageRef(storage,f,"groups/"+gid);
+    if(ref){
+      await ref.delete().catch(e=>{
         if(e.code!=="storage/object-not-found")throw e;
       });
     }
@@ -3442,7 +3437,7 @@ async function deleteFile(gid,rk,slot){
       delete FILES_MAP[gid][rk][slot];
     }
 
-    if(f.size){
+    if(ref&&f.size){
       try{
         await db.doc("settings/storage").set({
           bytes:firebase.firestore.FieldValue.increment(-Number(f.size))
@@ -4729,6 +4724,7 @@ $("#resetYear").onclick=async()=>{
     await db.doc("settings/finalists").set({
       published:false,
       groups:[],
+      uploadEligibleIds:[],
       oralRoundId:crypto.randomUUID()
     },{merge:true});
     awardEditor={};
@@ -4877,7 +4873,7 @@ if("serviceWorker" in navigator){
   var bar=document.getElementById("__np");
   var toast=document.getElementById("__toast");
   var pending=0;
-  var lastBtn=null;
+  var busyButtons=new Set();
   var fallback=null;
   var toastTimer=null;
 
@@ -4910,10 +4906,11 @@ if("serviceWorker" in navigator){
     toastTimer=setTimeout(function(){
       if(toast)toast.classList.remove("on");
 
-      if(lastBtn){
-        lastBtn.classList.remove("btn-loading");
-        lastBtn.removeAttribute("aria-busy");
-      }
+      busyButtons.forEach(button=>{
+        button.classList.remove("btn-loading");
+        button.removeAttribute("aria-busy");
+      });
+      busyButtons.clear();
     },180);
   }
 
@@ -4921,7 +4918,7 @@ if("serviceWorker" in navigator){
     var b=e.target.closest("button.btn");
     if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#startPractice,#clearPractice,#openAwards,#applyAwardRanking,#retryAwards,#saveAwards,#downloadAwards,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
 
-    lastBtn=b;
+    busyButtons.add(b);
     b.classList.add("btn-loading");
     b.setAttribute("aria-busy","true");
 

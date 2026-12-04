@@ -467,6 +467,7 @@ html,body{overflow-x:hidden}
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="managed-storage.js"></script>
 
 <script>
 const $=(s,el=document)=>el.querySelector(s);
@@ -702,6 +703,13 @@ $("#forgotPw").onclick=e=>{
     });
 };
 
+function registrationProblem(config){
+  if(config.open!==true)return "目前未開放分組登錄。";
+  if(!afterStart(config.regStart))return "分組登錄尚未開始（開始時間："+fmtWhen(config.regStart)+"）。";
+  if(!notPast(config.regDeadline))return "分組登錄已截止（截止時間："+fmtWhen(config.regDeadline)+"）。";
+  return "";
+}
+
 $("#regBtn").onclick=async()=>{
   const em=$("#rEmail").value.trim();
   const pw=$("#rPw").value;
@@ -715,29 +723,10 @@ $("#regBtn").onclick=async()=>{
   $("#regBtn").textContent="建立中…";
 
   try{
-    const reg=await db.doc("settings/registration").get();
-    const rd=reg.exists?reg.data():{};
-
-    if(rd.open!==true){
-      flash("regMsg","目前未開放分組登錄。",false);
-      return;
-    }
-
-    if(!afterStart(rd.regStart)){
-      flash(
-        "regMsg",
-        "分組登錄尚未開始（開始時間："+fmtWhen(rd.regStart)+"）。",
-        false
-      );
-      return;
-    }
-
-    if(!notPast(rd.regDeadline)){
-      flash(
-        "regMsg",
-        "分組登錄已截止（截止時間："+fmtWhen(rd.regDeadline)+"）。",
-        false
-      );
+    const reg=await db.doc("settings/registration").get({source:"server"});
+    const problem=registrationProblem(reg.data()||{});
+    if(problem){
+      flash("regMsg",problem,false);
       return;
     }
 
@@ -746,7 +735,7 @@ $("#regBtn").onclick=async()=>{
     try{
       await db.doc("users/"+cred.user.uid).set({
         role:"student",
-        email:em
+        email:cred.user.email||em
       });
     }catch(writeError){
       try{
@@ -867,14 +856,12 @@ $("#saveGroup").onclick=async()=>{
   $("#saveGroup").disabled=true;
 
   try{
-    let nextCohort=false;
+    const reg=await db.doc("settings/registration").get({source:"server"});
+    const config=reg.data()||{};
+    const problem=registrationProblem(config);
+    if(problem)throw new Error(problem);
 
-    try{
-      const reg=await db.doc("settings/registration").get();
-      if(reg.exists)nextCohort=reg.data().nextCohort===true;
-    }catch(_){}
-
-    myCohort=nextCohort?"next":"current";
+    myCohort=config.nextCohort===true?"next":"current";
 
     await db.doc("groups/"+user.uid).set({
       leaderUid:user.uid,
@@ -920,7 +907,7 @@ function stopLiveStudent(){
 function subscribeLiveStudent(uid){
   stopLiveStudent();
 
-  const listen=(path,apply)=>{
+  const listen=(path,apply,mayBePrivate=false)=>{
     liveUnsubscribers.push(
       db.doc(path).onSnapshot(
         doc=>{
@@ -929,6 +916,10 @@ function subscribeLiveStudent(uid){
           renderRound();
         },
         err=>{
+          if(mayBePrivate&&err.code==="permission-denied"){
+            renderRound();
+            return;
+          }
           showUploadNotice(
             "資料同步失敗："+(err.code||err.message),
             false
@@ -957,7 +948,7 @@ function subscribeLiveStudent(uid){
   });
 
   listen("settings/uploads",()=>{});
-  listen("settings/finalists",()=>{});
+  listen("settings/finalists",()=>{},true);
   listen("settings/scoring",()=>{});
 
   listen("groupFiles/"+uid,doc=>{
@@ -1109,6 +1100,16 @@ function isPublishedFinalist(finalists,uid,groupNo){
   );
 }
 
+async function loadStudentFinalists(){
+  try{
+    const doc=await db.doc("settings/finalists").get({source:"server"});
+    return doc.data()||{};
+  }catch(error){
+    if(error.code!=="permission-denied")throw error;
+    return {};
+  }
+}
+
 function setUploadBusy(busy){
   document.querySelectorAll(
     '#roundHost input[type=file], '+
@@ -1190,9 +1191,9 @@ async function renderRound(){
   buildUploadPanels(uid);
 
   try{
-    const [upDoc,finDoc,scoringDoc]=await Promise.all([
+    const [upDoc,fin,scoringDoc]=await Promise.all([
       db.doc("settings/uploads").get(),
-      db.doc("settings/finalists").get(),
+      loadStudentFinalists(),
       db.doc("settings/scoring").get()
     ]);
 
@@ -1202,7 +1203,6 @@ async function renderRound(){
     )return;
 
     const up=upDoc.exists?upDoc.data():{};
-    const fin=finDoc.exists?finDoc.data():{};
     const locked=scoringDoc.data()?.locked===true;
 
     const finalist=isPublishedFinalist(fin,uid,myGroupNo);
@@ -1548,11 +1548,8 @@ async function validateUpload(rk,uid){
   }
 
   if(rk==="r2"){
-    const finalistsDoc=await db.doc("settings/finalists").get({
-      source:"server"
-    });
-
-    if(!isPublishedFinalist(finalistsDoc.data()||{},uid,groupDoc.data().groupNo)){
+    const finalists=await loadStudentFinalists();
+    if(!isPublishedFinalist(finalists,uid,groupDoc.data().groupNo)){
       throw new Error("第二次上傳僅開放入選組別。");
     }
   }
@@ -1722,9 +1719,10 @@ $("#roundHost").addEventListener("change",async e=>{
 
     let removedOld=false;
 
-    if(oldFile?.path&&oldFile.path!==path){
+    const oldRef=managedStorageRef(storage,oldFile,"groups/"+uid);
+    if(oldRef&&oldRef.fullPath!==path){
       try{
-        await storage.ref(oldFile.path).delete();
+        await oldRef.delete();
         removedOld=true;
       }catch(_){}
     }
@@ -1785,7 +1783,7 @@ if("serviceWorker" in navigator){
   var bar=document.getElementById("__np");
   var toast=document.getElementById("__toast");
   var pending=0;
-  var lastBtn=null;
+  var busyButtons=new Set();
   var fallback=null;
   var toastTimer=null;
 
@@ -1835,7 +1833,8 @@ if("serviceWorker" in navigator){
     }else{
       toastTimer=setTimeout(function(){
         if(toast)toast.classList.remove("on");
-        setBtn(lastBtn,false);
+        busyButtons.forEach(button=>setBtn(button,false));
+        busyButtons.clear();
       },180);
     }
   }
@@ -1854,7 +1853,7 @@ if("serviceWorker" in navigator){
     var button=e.target.closest("button.btn,a.btn");
     if(!button||button.disabled)return;
 
-    lastBtn=button;
+    busyButtons.add(button);
     setBtn(button,true);
     begin();
 

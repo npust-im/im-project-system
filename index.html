@@ -385,12 +385,16 @@ async function load(){
   try{
     const db=firebase.firestore();
     try{db.enablePersistence({synchronizeTabs:true}).catch(function(){});}catch(_){}
+    const publishedSetting=name=>db.doc("settings/"+name).get().catch(error=>{
+      if(error.code!=="permission-denied")throw error;
+      return null;
+    });
     const [site,flow,fin,ann,ag]=await Promise.all([
       db.doc("settings/site").get(),
       db.doc("settings/flow").get(),
-      db.doc("settings/finalists").get(),
+      publishedSetting("finalists"),
       db.collection("announcements").get(),
-      db.doc("settings/agenda").get()
+      publishedSetting("agenda")
     ]);
     if(site.exists){const d=site.data();data.school=d.school||data.school;}
     if(flow.exists){const d=flow.data();
@@ -400,8 +404,8 @@ async function load(){
       if(!data.flowCurrent.title) data.flowCurrent.title="應屆";
       if(!data.flowNext.title) data.flowNext.title="下屆";
     }
-    if(fin.exists){const d=fin.data();data.finalists={published:!!d.published,groups:Array.isArray(d.groups)?d.groups:[],intro:d.intro||"",foot:(d.foot!==undefined?d.foot:"※此排序非第一階段成績排序。")};}
-    if(ag.exists){const d=ag.data();data.agenda={published:!!d.published,title:d.title||"",date:d.date||"",place:d.place||"",rows:Array.isArray(d.rows)?d.rows:[]};}
+    if(fin?.exists){const d=fin.data();data.finalists={published:!!d.published,groups:Array.isArray(d.groups)?d.groups:[],intro:d.intro||"",foot:(d.foot!==undefined?d.foot:"※此排序非第一階段成績排序。")};}
+    if(ag?.exists){const d=ag.data();data.agenda={published:!!d.published,title:d.title||"",date:d.date||"",place:d.place||"",rows:Array.isArray(d.rows)?d.rows:[]};}
     data.announcements=ann.docs.map(x=>x.data());
     loaded=true; render();
   }catch(e){ console.warn("Firestore 尚未設定或載入失敗，顯示空狀態。",e); loaded=true; render(); }
@@ -419,14 +423,14 @@ load();
 <script>
 (function(){
 var bar=document.getElementById("__np"),toast=document.getElementById("__toast");
-var pending=0,lastBtn=null,fb=null,tt=null;
+var pending=0,busyButtons=new Set(),fb=null,tt=null;
 function npStart(){if(bar){bar.classList.add("on");bar.style.width="0";requestAnimationFrame(function(){bar.style.width="88%";});}}
 function npDone(){if(bar){bar.style.width="100%";setTimeout(function(){bar.classList.remove("on");bar.style.width="0";},260);}}
 function setBtn(b,on){if(!b)return;if(on){if(b.__l)return;b.__l=1;b.classList.add("btn-loading");b.setAttribute("aria-busy","true");}else if(b.__l){b.__l=0;b.classList.remove("btn-loading");b.removeAttribute("aria-busy");}}
-function toastOn(on){clearTimeout(tt);if(on){if(toast)toast.classList.add("on");}else{tt=setTimeout(function(){if(toast)toast.classList.remove("on");setBtn(lastBtn,false);},180);}}
+function toastOn(on){clearTimeout(tt);if(on){if(toast)toast.classList.add("on");}else{tt=setTimeout(function(){if(toast)toast.classList.remove("on");busyButtons.forEach(button=>setBtn(button,false));busyButtons.clear();},180);}}
 function begin(){npStart();toastOn(true);}
 function end(){npDone();toastOn(false);}
-document.addEventListener("click",function(e){var b=e.target.closest("button.btn,a.btn");if(!b||b.disabled)return;lastBtn=b;setBtn(b,true);begin();clearTimeout(fb);fb=setTimeout(function(){if(pending===0)end();},600);},true);
+document.addEventListener("click",function(e){var b=e.target.closest("button.btn,a.btn");if(!b||b.disabled)return;busyButtons.add(b);setBtn(b,true);begin();clearTimeout(fb);fb=setTimeout(function(){if(pending===0)end();},600);},true);
 function inc(){if(pending===0){clearTimeout(fb);begin();}pending++;}
 function dec(){pending=Math.max(0,pending-1);if(pending===0)end();}
 function wrap(proto,name){if(!proto)return;var o=proto[name];if(typeof o!=="function"||o.__w)return;proto[name]=function(){var r=o.apply(this,arguments);if(r&&typeof r.then==="function"){inc();r.then(dec,dec);}return r;};proto[name].__w=1;}

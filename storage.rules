@@ -18,8 +18,17 @@ service firebase.storage {
       return signedIn() && role() == 'committee';
     }
 
+    function isStudentOwner(uid) {
+      return signedIn() && request.auth.uid == uid && role() == 'student';
+    }
+
     function under50MB() {
       return request.resource.size < 50 * 1024 * 1024;
+    }
+
+    function submissionsUnlocked() {
+      let path = /databases/(default)/documents/settings/scoring;
+      return !firestore.exists(path) || firestore.get(path).data.get('locked', false) != true;
     }
 
     match /public/{allPaths=**} {
@@ -29,15 +38,19 @@ service firebase.storage {
     }
 
     match /groups/{groupId}/{allPaths=**} {
-      allow read: if signedIn() && (request.auth.uid == groupId || isCommittee() || isAdmin());
-      allow create, update: if signedIn() && request.auth.uid == groupId && under50MB();
-      allow delete: if signedIn() && (request.auth.uid == groupId || isAdmin());
+      allow read: if isStudentOwner(groupId) || isCommittee() || isAdmin();
+      allow delete: if isAdmin() || (isStudentOwner(groupId) && submissionsUnlocked());
+    }
+
+    match /groups/{groupId}/{round}/{fileName} {
+      allow create: if round in ['r1', 'r2', 'r3'] && isStudentOwner(groupId) && under50MB()
+        && request.resource.size > 0
+        && firestore.get(/databases/(default)/documents/groups/$(groupId)).data.get('cohort', 'current') == 'current';
     }
 
     match /committee/{uid}/{allPaths=**} {
-      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create, update: if signedIn() && request.auth.uid == uid && under50MB();
-      allow delete: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow read, delete: if (isCommittee() && request.auth.uid == uid) || isAdmin();
+      allow create: if isCommittee() && request.auth.uid == uid && under50MB();
     }
 
     // 取代封面時上傳至新路徑，資料庫寫入成功後才刪除舊檔。

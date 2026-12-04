@@ -255,6 +255,7 @@ html,body{overflow-x:hidden}
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
 
 <script src="firebase-config.js"></script>
+<script src="managed-storage.js"></script>
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
 <script src="committee-simulation.js?v=all-committee"></script>
@@ -375,9 +376,8 @@ function applyScoringState(){
 }
 const FR_SLOTS={ r1:[["report","報告"],["slides","簡報"],["extra","補充"]], r2:[["slides","發表簡報"]] };
 // 依 Storage 路徑取得連結，不採用學生自行填寫的 URL。
-async function urlOf(f){
-  if(!f?.path)return null;
-  return storage.ref(f.path).getDownloadURL();
+async function urlOf(f,gid){
+  return managedStorageRef(storage,f,"groups/"+gid)?.getDownloadURL()||null;
 }
 function hasFile(f){return !!(f&&(f.path||f.url));}
 function filesWidget(g,rk){
@@ -488,7 +488,7 @@ async function openPreview(gid,rk,slot,scroll=true){
     return;
   }
   try{
-    const url=await urlOf(file);
+    const url=await urlOf(file,gid);
     if(request!==previewRequest)return;
     if(!url||safeUrl(url)==="#")throw new Error("無法取得檔案連結");
     const controller=new AbortController();
@@ -1036,14 +1036,14 @@ $("#listHost").addEventListener("click",async e=>{
 <script>
 (function(){
 var bar=document.getElementById("__np"),toast=document.getElementById("__toast");
-var pending=0,lastBtn=null,fb=null,tt=null;
+var pending=0,busyButtons=new Set(),fb=null,tt=null;
 function npStart(){if(bar){bar.classList.add("on");bar.style.width="0";requestAnimationFrame(function(){bar.style.width="88%";});}}
 function npDone(){if(bar){bar.style.width="100%";setTimeout(function(){bar.classList.remove("on");bar.style.width="0";},260);}}
 function setBtn(b,on){if(!b)return;if(on){if(b.__l)return;b.__l=1;b.classList.add("btn-loading");b.setAttribute("aria-busy","true");}else if(b.__l){b.__l=0;b.classList.remove("btn-loading");b.removeAttribute("aria-busy");}}
-function toastOn(on){clearTimeout(tt);if(on){if(toast)toast.classList.add("on");}else{tt=setTimeout(function(){if(toast)toast.classList.remove("on");setBtn(lastBtn,false);},180);}}
+function toastOn(on){clearTimeout(tt);if(on){if(toast)toast.classList.add("on");}else{tt=setTimeout(function(){if(toast)toast.classList.remove("on");busyButtons.forEach(button=>setBtn(button,false));busyButtons.clear();},180);}}
 function begin(){npStart();toastOn(true);}
 function end(){npDone();toastOn(false);}
-document.addEventListener("click",function(e){var b=e.target.closest("button.btn,a.btn");if(!b||b.disabled||b.closest("#filePreview")||b.matches("#submitScores,[data-delete-own-passbook],[data-preview-gid]"))return;lastBtn=b;setBtn(b,true);begin();clearTimeout(fb);fb=setTimeout(function(){if(pending===0)end();},600);},true);
+document.addEventListener("click",function(e){var b=e.target.closest("button.btn,a.btn");if(!b||b.disabled||b.closest("#filePreview")||b.matches("#submitScores,[data-delete-own-passbook],[data-preview-gid]"))return;busyButtons.add(b);setBtn(b,true);begin();clearTimeout(fb);fb=setTimeout(function(){if(pending===0)end();},600);},true);
 function inc(){if(pending===0){clearTimeout(fb);begin();}pending++;}
 function dec(){pending=Math.max(0,pending-1);if(pending===0)end();}
 function wrap(proto,name){if(!proto)return;var o=proto[name];if(typeof o!=="function"||o.__w)return;proto[name]=function(){var r=o.apply(this,arguments);if(r&&typeof r.then==="function"){inc();r.then(dec,dec);}return r;};proto[name].__w=1;}

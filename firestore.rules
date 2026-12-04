@@ -35,17 +35,24 @@ service cloud.firestore {
       ).data.advisorUid;
     }
 
-    // 新組別屆別依系辦設定決定。
-    function regNextCohort() {
-      return exists(
-        /databases/$(database)/documents/settings/registration
-      ) && get(
-        /databases/$(database)/documents/settings/registration
-      ).data.get('nextCohort', false) == true;
+    function registration() {
+      let path = /databases/$(database)/documents/settings/registration;
+      return exists(path) ? get(path).data : {};
+    }
+
+    function withinWindow(start, end) {
+      let now = request.time.toMillis();
+      return (start == 0 || now >= start) && (end == 0 || now < end);
+    }
+
+    function registrationOpen() {
+      let config = registration();
+      return config.get('open', false) == true
+        && withinWindow(config.get('regStartMs', 0), config.get('regDeadlineMs', 0));
     }
 
     function expectedCohort() {
-      return regNextCohort() ? 'next' : 'current';
+      return registration().get('nextCohort', false) == true ? 'next' : 'current';
     }
 
     // 評分設定。
@@ -65,6 +72,30 @@ service cloud.firestore {
 
     function notLocked() {
       return scGet('locked', false) != true;
+    }
+
+    function teacherGradeValue(value) {
+      return value is map && value.keys().hasOnly(['score', 'comment'])
+        && (value.score == null || (value.score is number && value.score >= 0 && value.score <= 100))
+        && value.comment is string;
+    }
+
+    function teacherSemesterAllowed(prefix, values) {
+      return scGet(prefix + 'open', true) != false
+        && withinWindow(scGet(prefix + 'StartMs', 0), scGet(prefix + 'DeadlineMs', 0))
+        && values is map && values.keys().hasOnly(['leader', 'm1', 'm2', 'm3'])
+        && (!('leader' in values) || teacherGradeValue(values.leader))
+        && (!('m1' in values) || teacherGradeValue(values.m1))
+        && (!('m2' in values) || teacherGradeValue(values.m2))
+        && (!('m3' in values) || teacherGradeValue(values.m3));
+    }
+
+    function teacherGradesWritable(gid, keys) {
+      let scores = request.resource.data;
+      return isTeacher() && advisorOf(gid) == request.auth.uid && currentGroup(gid) && notLocked()
+        && keys.hasOnly(['sem1', 'sem2'])
+        && (!keys.hasAny(['sem1']) || teacherSemesterAllowed('t1', scores.get('sem1', null)))
+        && (!keys.hasAny(['sem2']) || teacherSemesterAllowed('t2', scores.get('sem2', null)));
     }
 
     function cOpen(st) {
@@ -102,6 +133,13 @@ service cloud.firestore {
 
     function oralRoundId() {
       return oralFinalists().get('oralRoundId', 'current');
+    }
+
+    function finalistUploadAllowed(gid) {
+      let finalists = oralFinalists();
+      return finalists.get('published', false) == true
+        && finalists.get('groups', []).size() > 0
+        && gid in finalists.get('uploadEligibleIds', []);
     }
 
     function committeeSubmitted(stage, uid) {
@@ -164,11 +202,13 @@ service cloud.firestore {
 
     function committeeScoreMatches(id) {
       let score = request.resource.data;
-      return score.committeeUid == request.auth.uid
+      return score.keys().hasOnly(['gid', 'committeeUid', 'stage', 'score', 'updatedAt'])
+        && score.committeeUid == request.auth.uid
         && score.gid is string
         && score.stage in [1, 2]
-        && score.score is number
+        && score.score is int
         && score.score >= 0 && score.score <= 100
+        && score.updatedAt == request.time
         && id == string(score.stage) + '__' + score.gid + '__' + request.auth.uid;
     }
 
@@ -229,10 +269,20 @@ service cloud.firestore {
         && rBefore(rk);
     }
 
-    function gfKeysOk(keys) {
+    function currentGroup(gid) {
+      let path = /databases/$(database)/documents/groups/$(gid);
+      return exists(path) && get(path).data.get('cohort', 'current') == 'current';
+    }
+
+    function hasProjectTopic(gid) {
+      let topic = get(/databases/$(database)/documents/groups/$(gid)).data.get('topic', '');
+      return topic is string && topic.matches('.*\\S.*');
+    }
+
+    function gfKeysOk(gid, keys) {
       return keys.hasOnly(['r1', 'r2', 'r3'])
-        && (!keys.hasAny(['r1']) || rWritable('r1'))
-        && (!keys.hasAny(['r2']) || rWritable('r2'))
+        && (!keys.hasAny(['r1']) || (rWritable('r1') && hasProjectTopic(gid)))
+        && (!keys.hasAny(['r2']) || (rWritable('r2') && finalistUploadAllowed(gid)))
         && (!keys.hasAny(['r3']) || rWritable('r3'));
     }
 
@@ -246,6 +296,9 @@ service cloud.firestore {
           signedIn()
           && request.auth.uid == uid
           && request.resource.data.role == 'student'
+          && request.resource.data.keys().hasOnly(['role', 'email'])
+          && request.resource.data.email == request.auth.token.email
+          && registrationOpen()
         );
 
       allow update, delete: if isAdmin();
@@ -254,7 +307,7 @@ service cloud.firestore {
     // 分組資料。
     match /groups/{gid} {
       allow read: if isAdmin()
-        || isTeacher()
+        || (isTeacher() && resource.data.get('advisorUid', '') == request.auth.uid)
         || isCommittee()
         || (
           isStudent()
@@ -265,6 +318,8 @@ service cloud.firestore {
         || (
           isStudent()
           && request.auth.uid == gid
+          && registrationOpen()
+          && request.resource.data.leaderUid == gid
           && request.resource.data.keys().hasOnly([
             'leaderUid',
             'leaderSid',
@@ -302,7 +357,6 @@ service cloud.firestore {
     // 各組上傳檔案紀錄。
     match /groupFiles/{gid} {
       allow read: if isAdmin()
-        || isTeacher()
         || isCommittee()
         || (
           isStudent()
@@ -314,7 +368,8 @@ service cloud.firestore {
           isStudent()
           && request.auth.uid == gid
           && notLocked()
-          && gfKeysOk(request.resource.data.keys())
+          && currentGroup(gid)
+          && gfKeysOk(gid, request.resource.data.keys())
         );
 
       allow update: if isAdmin()
@@ -322,7 +377,8 @@ service cloud.firestore {
           isStudent()
           && request.auth.uid == gid
           && notLocked()
-          && gfKeysOk(
+          && currentGroup(gid)
+          && gfKeysOk(gid,
             request.resource.data.diff(
               resource.data
             ).affectedKeys()
@@ -340,12 +396,9 @@ service cloud.firestore {
           && advisorOf(gid) == request.auth.uid
         );
 
-      allow write: if isAdmin()
-        || (
-          isTeacher()
-          && advisorOf(gid) == request.auth.uid
-          && notLocked()
-        );
+      allow create: if isAdmin() || teacherGradesWritable(gid, request.resource.data.keys());
+      allow update: if isAdmin() || teacherGradesWritable(gid, request.resource.data.diff(resource.data).affectedKeys());
+      allow delete: if isAdmin();
     }
 
     // 校外委員評分。
@@ -368,7 +421,7 @@ service cloud.firestore {
           && !committeeSubmitted(request.resource.data.stage, request.auth.uid)
           && (
             request.resource.data.stage == 1
-            || oralFinalists().get('published', false) == true
+            || finalistUploadAllowed(request.resource.data.gid)
           )
         );
 
@@ -422,7 +475,6 @@ service cloud.firestore {
 
       allow create, update: if isCommittee()
         && activePracticeRun(runId, request.auth.uid)
-        && request.resource.data.keys().hasOnly(['gid', 'committeeUid', 'stage', 'score', 'updatedAt'])
         && committeeScoreMatches(id)
         && !practiceSubmitted(runId, request.resource.data.stage, request.auth.uid);
 
@@ -511,7 +563,9 @@ service cloud.firestore {
 
     // 其他設定。
     match /settings/{doc} {
-      allow read: if true;
+      allow read: if !(doc in ['finalists', 'agenda'])
+        || resource == null || resource.data.get('published', false) == true
+        || isAdmin() || isCommittee();
       allow write: if isAdmin();
     }
 
