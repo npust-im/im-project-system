@@ -698,7 +698,7 @@ table.stab .na{color:#b9c2c8}
     <div id="officialScores">
     <section class="panel">
       <div class="panel-head"><h2>正式委員名單與評分進度</h2></div>
-      <p class="hint">請勾選每個階段的正式委員並確認名單。系統會以當時的應屆組別或已發布入選組別作為應評名單。第一筆正式成績確認後，該階段名單即鎖定。</p>
+      <p class="hint">尚未確認的階段會預設勾選所有校外委員。確認時會記下正式委員與應評組別。第一筆正式成績確認後，該階段名單即鎖定。</p>
       <div class="grid2" id="formalRoster"></div>
       <p class="msg" id="formalRosterMsg" role="status"></p>
       <div id="cmtProgress"></div>
@@ -4078,14 +4078,14 @@ function startFormalPlans(){
 function renderFormalRoster(){
   $("#formalRoster").innerHTML=[1,2].map(stage=>{
     const plan=formalPlans[stage];
-    const selected=formalSelections[stage]||plan?.reviewerUids||[];
+    const selected=formalSelections[stage]??plan?.reviewerUids;
     const locked=!!plan?.verifiedUids.length;
     const disabled=formalBusy||formalPlans[stage]===undefined||locked;
     return '<form class="setgrp" data-formal-stage="'+stage+'"><div class="setlabel">'+
       (stage===1?"第一階段書面":"第二階段口頭")+'</div><div class="hint">'+
       (plan?plan.groupIds.length+" 組 · "+plan.reviewerUids.length+" 位委員"+(locked?" · 名單已鎖定":" · 名單已確認"):"尚未確認名單")+'</div>'+
       '<div>'+COMMITTEE.map(c=>'<label class="chk"><input type="checkbox" value="'+esc(c.uid)+'" '+
-        (selected.includes(c.uid)?"checked ":"")+(disabled?"disabled":"")+'> '+esc(c.name)+'</label>').join("<br>")+
+        (!selected||selected.includes(c.uid)?"checked ":"")+(disabled?"disabled":"")+'> '+esc(c.name)+'</label>').join("<br>")+
       '</div><button class="btn btn-sm btn-primary" type="submit" '+(disabled||!COMMITTEE.length?"disabled":"")+'>確認正式名單</button></form>';
   }).join("");
 }
