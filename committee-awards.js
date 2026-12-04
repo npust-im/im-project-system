@@ -1,10 +1,12 @@
 "use strict";
 
 const awardAmounts=[5000,4000,3000,800,800,800,800,500,500,500];
+const defaultMeritCount=awardAmounts.length-3;
 
 function awardName(rank){
   const title=rank<=3?"第 "+rank+" 名":(rank-3)+"佳作";
-  return title+" "+awardAmounts[rank-1]+"元禮券";
+  const amount=awardAmounts[rank-1];
+  return amount?title+" "+amount+"元禮券":title;
 }
 
 function awardListTitle(academicYear){
@@ -18,7 +20,7 @@ async function awardListWorkbook(title,entries){
     ["國立屏東科技大學工業管理系"],
     [title],
     ["獎項","專題名稱","指導老師","學生姓名"],
-    ...entries.map(entry=>[entry.award,entry.topic,entry.advisor,entry.students])
+    ...entries.map(entry=>[entry.award,entry.topic,entry.advisor,entry.students.join("、")])
   ];
   const sheet=XLSX.utils.aoa_to_sheet(rows);
   sheet["!merges"]=[

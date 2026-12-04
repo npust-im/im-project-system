@@ -470,6 +470,26 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // 本屆得獎名單，僅管理員可讀取及儲存。
+    match /awardLists/{roundId} {
+      function validAwardList() {
+        let list = request.resource.data;
+        return list.keys().hasOnly(['academicYear', 'meritCount', 'entries', 'version', 'updatedAt'])
+          && list.academicYear is string
+          && list.entries is list && list.entries.size() > 0
+          && list.meritCount is int
+          && list.meritCount == (list.entries.size() > 3 ? list.entries.size() - 3 : 0)
+          && list.version is int
+          && list.updatedAt == request.time;
+      }
+
+      allow read: if isAdmin();
+      allow create: if isAdmin() && roundId == oralRoundId()
+        && validAwardList() && request.resource.data.version == 1;
+      allow update: if isAdmin() && roundId == oralRoundId()
+        && validAwardList() && request.resource.data.version == resource.data.version + 1;
+    }
+
     // 儲存空間用量。
     match /settings/storage {
       allow read: if true;

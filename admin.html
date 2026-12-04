@@ -55,10 +55,6 @@ a{color:inherit}
 dialog.card{max-width:540px;width:calc(100% - 32px);color:var(--ink);max-height:calc(100dvh - 32px)}
 dialog::backdrop{background:#10222e66}
 dialog h2{margin:0;font-size:19px}
-dialog.award-dialog{max-width:760px}
-.award-field{display:grid;grid-template-columns:minmax(125px,1fr) minmax(0,2fr);gap:10px;align-items:center;margin:8px 0}
-.award-field label{margin:0}
-@media(max-width:540px){.award-field{grid-template-columns:1fr;gap:4px}}
 .sub,.hint{color:var(--muted);font-size:13px}
 label{display:block;font-size:13px;color:var(--muted);margin:12px 0 5px}
 input,select,textarea{max-width:100%;min-width:0}
@@ -183,6 +179,11 @@ table.stab .grp{border-left:2px solid #c7d2d9}
 table.stab tbody tr.top td{background:#F7EBD8}
 table.stab tbody tr.top td.sticky-c{background:#f3e4cf}
 table.stab .na{color:#b9c2c8}
+#awardTable td{white-space:normal}
+#awardTable td:first-child,#awardTable th{white-space:nowrap}
+#awardTable input{min-width:180px}
+#awardMeritCount{width:auto;min-width:85px}
+#awardSummary{margin:0}
 #__np{position:fixed;top:0;left:0;height:4px;width:0;background:var(--accent);z-index:99999;opacity:0;transition:width .25s,opacity .3s}
 #__np.on{opacity:1}
 #__toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#10222E;color:#fff;padding:11px 20px;border-radius:999px;font-size:14px;z-index:99999;opacity:0;pointer-events:none;display:flex;align-items:center;gap:10px}
@@ -691,6 +692,7 @@ table.stab .na{color:#b9c2c8}
     <nav class="subtabs" id="scoreSubtabs" aria-label="評分子分頁">
       <button type="button" class="subtab on" data-score-view="official" aria-pressed="true" aria-controls="officialScores">正式評分</button>
       <button type="button" class="subtab" data-score-view="practice" aria-pressed="false" aria-controls="practiceScoreView">模擬評分</button>
+      <button type="button" class="subtab" data-score-view="awards" aria-pressed="false" aria-controls="awardScoreView">得獎名單</button>
     </nav>
     <div id="officialScores">
     <section class="panel">
@@ -741,22 +743,10 @@ table.stab .na{color:#b9c2c8}
         <h2>校外委員第二階段成績</h2>
         <div>
           <button class="btn btn-sm" data-xlsx="c2">下載 Excel</button>
-          <button type="button" class="btn btn-sm btn-primary" id="openAwards">匯出得獎名單</button>
+          <button type="button" class="btn btn-sm btn-primary" id="openAwards">管理得獎名單</button>
         </div>
       </div>
       <div id="cs2Host"></div>
-      <dialog class="card award-dialog" id="awardDialog" aria-labelledby="awardDialogTitle">
-        <form id="awardForm">
-          <h2 id="awardDialogTitle">匯出得獎名單</h2>
-          <p id="awardTitlePreview" class="hint"></p>
-          <div id="awardFields"></div>
-          <div class="actions">
-            <button class="btn btn-primary" type="submit">下載得獎名單 Excel</button>
-            <button type="button" class="btn" id="cancelAwards">取消</button>
-          </div>
-          <p class="msg" id="awardMsg" role="status"></p>
-        </form>
-      </dialog>
     </section>
     </div>
     <div id="practiceScoreView" class="hidden">
@@ -795,6 +785,30 @@ table.stab .na{color:#b9c2c8}
         </section>
       </div>
     </div>
+    <section class="panel hidden" id="awardScoreView" aria-labelledby="awardTitle">
+      <div class="panel-head">
+        <h2 id="awardTitle">實務專題競賽得獎名單</h2>
+        <button type="button" class="btn btn-sm" id="reloadAwardRanking" disabled>依最新正式排名帶入</button>
+      </div>
+      <form id="awardForm" class="hidden">
+        <div class="score-controls">
+          <label class="chk" for="awardMeritCount">佳作組數</label>
+          <select id="awardMeritCount"></select>
+          <p id="awardSummary" class="hint" aria-live="polite"></p>
+        </div>
+        <div class="scoretable" id="awardTableWrap">
+          <table class="stab" id="awardTable">
+            <thead><tr><th scope="col">名次</th><th scope="col">組別編號</th><th scope="col">專題名稱</th><th scope="col">指導老師</th><th scope="col">學生姓名</th><th scope="col">獎項</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn btn-primary" id="saveAwards" disabled>儲存得獎名單</button>
+          <button type="button" class="btn" id="downloadAwards" disabled>下載得獎名單 Excel</button>
+        </div>
+      </form>
+      <p class="msg" id="awardMsg" role="status"></p>
+    </section>
   </div>
 </main>
 
@@ -809,7 +823,7 @@ table.stab .na{color:#b9c2c8}
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
 <script src="committee-simulation.js?v=all-committee"></script>
-<script src="committee-awards.js"></script>
+<script src="committee-awards.js?v=saved-list"></script>
 
 <script>
 "use strict";
@@ -1187,6 +1201,8 @@ $("#saveSite").onclick=async()=>{
       academicYear
     },{merge:true});
     savedAcademicYear=academicYear;
+    if(awardEditor.entries)awardEditor.academicYear=academicYear;
+    renderAwardEditor();
     flash("siteMsg","已儲存。");
   }catch(e){
     flash("siteMsg","儲存失敗："+(e.code||e.message),false);
@@ -3824,12 +3840,11 @@ function startGradesListener(){
   },err=>console.warn("教授成績監聽失敗",err));
 }
 
-function committeeCompute(stage,usePop,scores=CSCORES){
-  let groups=currentGroupList();
+function committeeCompute(stage,usePop,scores,{groups=currentGroupList(),finalists=state.finalists.groups||[]}={}){
 
   if(stage===2){
-    const finalists=new Set(resolveCommitteeFinalists(groups,state.finalists.groups||[]).map(g=>g.id));
-    groups=groups.filter(g=>finalists.has(g.id));
+    const eligible=new Set(resolveCommitteeFinalists(groups,finalists).map(g=>g.id));
+    groups=groups.filter(g=>eligible.has(g.id));
   }
 
   const gidRaw={};
@@ -3873,9 +3888,9 @@ function committeeCompute(stage,usePop,scores=CSCORES){
   return {groups,gidRaw,stat};
 }
 
-function committeeRowsRaw(stage,modeOverride,scores=CSCORES){
+function committeeRowsRaw(stage,modeOverride,scores=CSCORES,roster){
   const usePop=(modeOverride||COMMITTEE_SD_MODE)==="pop";
-  const {groups,gidRaw,stat}=committeeCompute(stage,usePop,scores);
+  const {groups,gidRaw,stat}=committeeCompute(stage,usePop,scores,roster);
   const round=x=>Math.round(x*10000)/10000;
 
   const rows=groups.map(g=>{
@@ -4065,17 +4080,20 @@ function renderCmtProgress(hostId,scores){
     '</tbody></table></div>';
 }
 
+function showScoreView(view){
+  $$("#scoreSubtabs button").forEach(button=>{
+    const selected=button.dataset.scoreView===view;
+    button.classList.toggle("on",selected);
+    button.setAttribute("aria-pressed",String(selected));
+    $("#"+button.getAttribute("aria-controls")).classList.toggle("hidden",!selected);
+  });
+  if(view==="practice")renderPracticeTables();
+  if(view==="awards"&&!awardEditor.entries)loadAwardEditor();
+}
+
 $("#scoreSubtabs").addEventListener("click",e=>{
   const chosen=e.target.closest("[data-score-view]");
-  if(!chosen)return;
-  const practice=chosen.dataset.scoreView==="practice";
-  $$("#scoreSubtabs button").forEach(button=>{
-    button.classList.toggle("on",button===chosen);
-    button.setAttribute("aria-pressed",String(button===chosen));
-  });
-  $("#officialScores").classList.toggle("hidden",practice);
-  $("#practiceScoreView").classList.toggle("hidden",!practice);
-  if(practice)renderPracticeTables();
+  if(chosen)showScoreView(chosen.dataset.scoreView);
 });
 
 $("#practiceSdMode").onchange=e=>{
@@ -4344,43 +4362,198 @@ function xlsxDownload(sheets,filename){
   XLSX.writeFile(wb,filename);
 }
 
-const awardDialog=$("#awardDialog");
-let awardRows=[];
-let awardTitle="";
-$("#openAwards").onclick=()=>{
-  const ranked=committeeRowsRaw(2).filter(row=>row.rank).slice(0,awardAmounts.length);
-  awardRows=ranked.reverse().map(row=>({
-    rank:row.rank,groupNo:row.groupNo,topic:row.topic,advisor:row.advisor,
-    students:[row.leaderName,row.m1name,row.m2name,row.m3name].filter(Boolean).join("、")
-  }));
-  awardTitle=awardListTitle(savedAcademicYear);
-  $("#awardTitlePreview").textContent=awardTitle;
-  $("#awardFields").innerHTML=awardRows.map(row=>
-    '<div class="award-field"><label for="awardRank'+row.rank+'">'+
-    esc("名次 "+row.rank+" · "+(row.groupNo||"未編號組別")+" "+row.topic)+'</label>'+
-    '<input id="awardRank'+row.rank+'" name="awardRank'+row.rank+'" type="text" value="'+
-    esc(awardName(row.rank))+'"></div>'
-  ).join("")||'<p class="empty-note">目前沒有可匯出的正式第二階段成績。</p>';
-  $("#awardMsg").textContent="";
-  $("#awardForm button[type=submit]").disabled=!awardRows.length;
-  awardDialog.showModal();
+let awardEditor={};
+
+function awardRoundId(snapshot){
+  return snapshot.data()?.oralRoundId||"current";
+}
+
+function listedAwards(){
+  return (awardEditor.entries||[]).slice(0,3+awardEditor.meritCount);
+}
+
+function updateAwardActions(){
+  const {busy,changed,record,academicYear}=awardEditor;
+  const unsaved=changed||record?.academicYear!==academicYear;
+  $("#saveAwards").disabled=!!busy||!unsaved||!listedAwards().length;
+  $("#downloadAwards").disabled=!!busy||!record||unsaved;
+  $("#reloadAwardRanking").disabled=!!busy;
+  $("#awardMeritCount").disabled=!!busy;
+  $$("#awardTable input").forEach(input=>input.disabled=!!busy);
+}
+
+function renderAwardEditor(){
+  const {entries,meritCount,academicYear}=awardEditor;
+  $("#awardTitle").textContent=awardListTitle(academicYear??savedAcademicYear);
+  $("#awardForm").classList.toggle("hidden",!entries?.length);
+  if(!entries?.length){
+    $("#awardTable tbody").replaceChildren();
+    updateAwardActions();
+    return;
+  }
+
+  const list=listedAwards();
+  const topCount=Math.min(3,list.length);
+  $("#awardSummary").textContent="前三名 "+topCount+" 組・佳作 "+meritCount+" 組・共 "+list.length+" 組";
+  const count=$("#awardMeritCount");
+  count.replaceChildren();
+  for(let n=0;n<=Math.max(0,entries.length-3);n++)count.add(new Option(n+" 組",n));
+  count.value=String(meritCount);
+
+  $("#awardTable tbody").innerHTML=list.map((row,index)=>
+    '<tr><td>'+(index+1)+'</td><td>'+esc(row.groupNo)+'</td><td>'+esc(row.topic)+
+    '</td><td>'+esc(row.advisor)+'</td><td>'+esc(row.students.join("、"))+'</td>'+
+    '<td><input type="text" required aria-label="第 '+(index+1)+' 名獎項" data-award-index="'+index+
+    '" value="'+esc(row.award)+'"></td></tr>'
+  ).join("");
+  updateAwardActions();
+}
+
+async function loadAwardEditor(fromRanking=false){
+  const editing=awardEditor;
+  if(editing.busy)return;
+  editing.busy=true;
+  updateAwardActions();
+  flash("awardMsg","讀取正式排名與已儲存名單…");
+  try{
+    const [finalists,site,groups,scores]=await Promise.all([
+      db.doc("settings/finalists").get({source:"server"}),
+      db.doc("settings/site").get({source:"server"}),
+      db.collection("groups").get({source:"server"}),
+      db.collection("committeeScores").where("stage","==",2).get({source:"server"})
+    ]);
+    const roundId=awardRoundId(finalists);
+    const saved=await db.doc("awardLists/"+roundId).get({source:"server"});
+    if(awardEditor!==editing)return;
+
+    const record=saved.exists?saved.data():null;
+    const ranking=committeeRowsRaw(2,COMMITTEE_SD_MODE,scores.docs.map(d=>d.data()),{
+      groups:groups.docs.map(d=>({id:d.id,...d.data()})).filter(isCurrentCohort)
+        .sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||""))),
+      finalists:finalists.data()?.groups||[]
+    }).filter(row=>row.rank);
+    if(fromRanking&&!ranking.length)throw new Error("目前沒有正式第二階段成績可帶入。");
+
+    const entries=fromRanking?[]:(record?.entries||[]).map(row=>({...row}));
+    const assigned=new Set(entries.map(row=>row.gid));
+    for(const row of ranking){
+      if(assigned.has(row.gid))continue;
+      entries.push({
+        gid:row.gid,groupNo:row.groupNo,topic:row.topic,advisor:row.advisor,
+        students:[row.leaderName,row.m1name,row.m2name,row.m3name].filter(Boolean),
+        award:awardName(entries.length+1)
+      });
+    }
+    const preferredCount=fromRanking&&roundId===editing.roundId
+      ?editing.meritCount:record?.meritCount??defaultMeritCount;
+    const meritCount=Math.min(preferredCount,Math.max(0,entries.length-3));
+    const selectedCount=Math.min(entries.length,3+meritCount);
+    Object.assign(editing,{
+      roundId,record,entries,academicYear:site.data()?.academicYear||"",
+      meritCount,changed:fromRanking||record?.entries.length!==selectedCount
+    });
+    flash("awardMsg",!entries.length?"目前沒有正式第二階段成績可帶入。"
+      :editing.changed?"已依正式排名帶入，請確認後儲存得獎名單。":"已載入儲存的得獎名單。");
+  }catch(error){
+    if(awardEditor!==editing)return;
+    const message=error.code==="permission-denied"
+      ?"請確認 Firebase 已發布新版 Firestore 規則。":error.message||error.code;
+    flash("awardMsg","讀取失敗："+message,false);
+  }finally{
+    if(awardEditor===editing){
+      editing.busy=false;
+      renderAwardEditor();
+    }
+  }
+}
+
+$("#openAwards").onclick=()=>showScoreView("awards");
+
+$("#reloadAwardRanking").onclick=()=>{
+  const hasList=!!awardEditor.entries?.length;
+  if(hasList&&!confirm("依最新正式排名重排名單並帶入預設獎項？按儲存後才會更新已儲存的名單。"))return;
+  loadAwardEditor(hasList);
 };
 
-$("#cancelAwards").onclick=()=>awardDialog.close();
+$("#awardMeritCount").onchange=e=>{
+  awardEditor.meritCount=Number(e.target.value);
+  awardEditor.changed=true;
+  renderAwardEditor();
+  flash("awardMsg","組數已調整，請儲存得獎名單。");
+};
+
+$("#awardTable").addEventListener("input",e=>{
+  const input=e.target.closest("[data-award-index]");
+  if(!input)return;
+  awardEditor.entries[Number(input.dataset.awardIndex)].award=input.value;
+  awardEditor.changed=true;
+  updateAwardActions();
+});
+
 $("#awardForm").addEventListener("submit",async e=>{
   e.preventDefault();
-  const button=$("button[type=submit]",e.currentTarget);
-  if(button.disabled||!awardRows.length)return;
+  const editing=awardEditor;
+  if($("#saveAwards").disabled)return;
+  const entries=listedAwards().map(row=>({...row,award:row.award.trim()}));
+  const blank=entries.findIndex(row=>!row.award);
+  if(blank!==-1){
+    flash("awardMsg","請填寫第 "+(blank+1)+" 名的獎項。",false);
+    $("#awardTable [data-award-index='"+blank+"']").focus();
+    return;
+  }
+
+  editing.busy=true;
+  updateAwardActions();
+  try{
+    const ref=db.doc("awardLists/"+editing.roundId);
+    const version=editing.record?.version||0;
+    const record=await db.runTransaction(async tx=>{
+      const [finalists,site,current]=await Promise.all([
+        tx.get(db.doc("settings/finalists")),tx.get(db.doc("settings/site")),tx.get(ref)
+      ]);
+      if(awardRoundId(finalists)!==editing.roundId)throw new Error("競賽屆別已更新，請重新整理後再編輯。");
+      if((current.data()?.version||0)!==version)throw new Error("名單已由其他視窗更新，請重新整理後再編輯。");
+      const data={academicYear:site.data()?.academicYear||"",meritCount:editing.meritCount,entries,version:version+1};
+      tx.set(ref,{...data,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+      return data;
+    });
+    if(awardEditor!==editing)return;
+    editing.record=record;
+    editing.academicYear=record.academicYear;
+    record.entries.forEach((row,i)=>editing.entries[i]={...row});
+    editing.changed=false;
+    flash("awardMsg","得獎名單已儲存，可下載 Excel。");
+  }catch(error){
+    if(awardEditor===editing)flash("awardMsg","儲存失敗："+(error.message||error.code),false);
+  }finally{
+    if(awardEditor===editing){
+      editing.busy=false;
+      renderAwardEditor();
+    }
+  }
+});
+
+$("#downloadAwards").onclick=async()=>{
+  const editing=awardEditor;
+  if($("#downloadAwards").disabled)return;
   if(typeof XLSX==="undefined"||typeof JSZip==="undefined"){
     flash("awardMsg","Excel 套件尚未載入，請重新整理後再試。",false);
     return;
   }
-  const fields=new FormData(e.currentTarget);
-  const entries=awardRows.map(row=>({...row,award:String(fields.get("awardRank"+row.rank)??"").trim()}));
-  const title=awardTitle;
-  button.disabled=true;
+  const {record}=editing;
+  const title=awardListTitle(record.academicYear);
+  editing.busy=true;
+  updateAwardActions();
   try{
-    const blob=await awardListWorkbook(title,entries);
+    const [finalists,current]=await Promise.all([
+      db.doc("settings/finalists").get({source:"server"}),
+      db.doc("awardLists/"+editing.roundId).get({source:"server"})
+    ]);
+    if(awardRoundId(finalists)!==editing.roundId||current.data()?.version!==record.version){
+      throw new Error("屆別或得獎名單已更新，請重新整理後再下載。");
+    }
+    const blob=await awardListWorkbook(title,[...record.entries].reverse());
+    if(awardEditor!==editing)return;
     const url=URL.createObjectURL(blob);
     const link=document.createElement("a");
     link.href=url;
@@ -4391,11 +4564,14 @@ $("#awardForm").addEventListener("submit",async e=>{
     setTimeout(()=>URL.revokeObjectURL(url),5000);
     flash("awardMsg","Excel 已匯出。");
   }catch(error){
-    flash("awardMsg","匯出失敗："+(error.message||error.code),false);
+    if(awardEditor===editing)flash("awardMsg","匯出失敗："+(error.message||error.code),false);
   }finally{
-    button.disabled=false;
+    if(awardEditor===editing){
+      editing.busy=false;
+      updateAwardActions();
+    }
   }
-});
+};
 
 document.addEventListener("click",e=>{
   const b=e.target.closest("[data-xlsx]");
@@ -4516,6 +4692,9 @@ $("#resetYear").onclick=async()=>{
       groups:[],
       oralRoundId:crypto.randomUUID()
     },{merge:true});
+    awardEditor={};
+    renderAwardEditor();
+    showScoreView("official");
 
     await db.doc("settings/registration").set({
       open:false,
@@ -4600,6 +4779,9 @@ $("#wipeStorage").onclick=async()=>{
 if(initFirebase()){
   auth.onAuthStateChanged(async user=>{
     stopPracticeControl();
+    awardEditor={};
+    renderAwardEditor();
+    showScoreView("official");
     if(!user){
       $("#topRight").innerHTML='<a href="index.html">回首頁</a>';
       show("loginView");
@@ -4698,7 +4880,7 @@ if("serviceWorker" in navigator){
 
   document.addEventListener("click",function(e){
     var b=e.target.closest("button.btn");
-    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#startPractice,#clearPractice,#openAwards,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
+    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#startPractice,#clearPractice,#openAwards,#reloadAwardRanking,#saveAwards,#downloadAwards,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
 
     lastBtn=b;
     b.classList.add("btn-loading");
