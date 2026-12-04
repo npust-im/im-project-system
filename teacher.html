@@ -174,7 +174,7 @@ let MY_UID=null, sem=1, SCORING={};
 let myGroups=[], gradeCache={};
 function notPast(iso){ if(!iso) return true; const t=new Date(iso).getTime(); return isNaN(t) || Date.now()<t; }
 function afterStart(iso){ if(!iso) return true; const t=new Date(iso).getTime(); return isNaN(t) || Date.now()>=t; }
-function semStatusOf(s){ if(SCORING["t"+s+"open"]===false) return 'notyet'; if(!afterStart(SCORING["t"+s+"Start"])) return 'notstarted'; if(!notPast(SCORING["t"+s+"Deadline"])) return 'closed'; return 'open'; }
+function semStatusOf(s){ if(SCORING.locked===true) return 'locked'; if(SCORING["t"+s+"open"]===false) return 'notyet'; if(!afterStart(SCORING["t"+s+"Start"])) return 'notstarted'; if(!notPast(SCORING["t"+s+"Deadline"])) return 'closed'; return 'open'; }
 function semOpen(){ return semStatusOf(sem)==='open'; }
 function fmtDL(iso){ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return ""; const p=x=>String(x).padStart(2,"0"); return d.getFullYear()+"/"+p(d.getMonth()+1)+"/"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes()); }
 function semNotice(){
@@ -182,11 +182,12 @@ function semNotice(){
   const label = s==='open' ? ('評分開放中'+(dl?('（截止時間 '+dl+'）'):''))
     : s==='notstarted' ? ('評分尚未開始'+(st?('（開始時間 '+st+'）'):'')+'，僅供檢視')
     : s==='closed' ? ('評分已截止'+(dl?('（截止時間 '+dl+'）'):'')+'，僅供檢視')
+    : s==='locked' ? '評分已結算鎖定，僅供檢視'
     : '評分尚未開放，僅供檢視';
-  const cls = s==='open'?'sb-open':s==='closed'?'sb-closed':'sb-notyet';
+  const cls = s==='open'?'sb-open':s==='closed'||s==='locked'?'sb-closed':'sb-notyet';
   return '<div class="statusbar '+cls+'">'+esc(label)+'</div>';
 }
-function updateChips(){ const map={open:['開放中','open'],notyet:['未開放','notyet'],notstarted:['未開始','notyet'],closed:['已截止','closed']}; [1,2].forEach(s=>{ const c=$("#chip"+s); if(!c)return; const [t,cls]=map[semStatusOf(s)]; c.textContent=t; c.className='tchip '+cls; }); }
+function updateChips(){ const map={open:['開放中','open'],notyet:['未開放','notyet'],notstarted:['未開始','notyet'],closed:['已截止','closed'],locked:['已鎖定','closed']}; [1,2].forEach(s=>{ const c=$("#chip"+s); if(!c)return; const [t,cls]=map[semStatusOf(s)]; c.textContent=t; c.className='tchip '+cls; }); }
 function show(v){["bootView","loginView","denyView","teacherView"].forEach(x=>$("#"+x).classList.toggle("hidden",x!==v));}
 
 auth.onAuthStateChanged(async user=>{
@@ -286,7 +287,7 @@ $("#groupsHost").addEventListener("click",async e=>{
   b.disabled=true;
   try{ await db.doc("grades/"+gid).set({[semKey]:map},{merge:true}); gradeCache[gid]=gradeCache[gid]||{}; gradeCache[gid][semKey]=map; msg.textContent="已儲存。"; msg.className="msg ok"; setTimeout(()=>msg.textContent="",2600); }
   catch(err){ msg.textContent="儲存失敗："+(err.code||err.message); msg.className="msg err"; }
-  finally{ b.disabled=false; }
+  finally{ b.disabled=!semOpen(); }
 });
 </script>
 <script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(){});});}</script>

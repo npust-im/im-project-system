@@ -585,6 +585,12 @@ auth.onAuthStateChanged(async user=>{
   myFiles={};
   myTopic="";
   topicDraft=null;
+  hasGroup=false;
+  ROSTER_IDS.forEach(id=>$("#"+id).value="");
+  $("#saveGroup").disabled=false;
+  $("#groupMsg").textContent="";
+  $("#upTabs").classList.add("hidden");
+  $("#uploadSection").classList.add("hidden");
 
   $("#roundHost").replaceChildren();
   delete $("#roundHost").dataset.owner;
@@ -952,6 +958,7 @@ function subscribeLiveStudent(uid){
 
   listen("settings/uploads",()=>{});
   listen("settings/finalists",()=>{});
+  listen("settings/scoring",()=>{});
 
   listen("groupFiles/"+uid,doc=>{
     myFiles=doc.exists?doc.data():{};
@@ -1095,6 +1102,13 @@ function showUploadNotice(message,ok=true){
   el.className="msg "+(ok?"ok":"err");
 }
 
+function isPublishedFinalist(finalists,uid,groupNo){
+  const no=String(groupNo??"").trim();
+  return finalists.published===true&&Array.isArray(finalists.groups)&&finalists.groups.some(group=>
+    group.gid?group.gid===uid:!!no&&String(group.no??"").trim()===no
+  );
+}
+
 function setUploadBusy(busy){
   document.querySelectorAll(
     '#roundHost input[type=file], '+
@@ -1176,9 +1190,10 @@ async function renderRound(){
   buildUploadPanels(uid);
 
   try{
-    const [upDoc,finDoc]=await Promise.all([
+    const [upDoc,finDoc,scoringDoc]=await Promise.all([
       db.doc("settings/uploads").get(),
-      db.doc("settings/finalists").get()
+      db.doc("settings/finalists").get(),
+      db.doc("settings/scoring").get()
     ]);
 
     if(
@@ -1188,19 +1203,16 @@ async function renderRound(){
 
     const up=upDoc.exists?upDoc.data():{};
     const fin=finDoc.exists?finDoc.data():{};
+    const locked=scoringDoc.data()?.locked===true;
 
-    const finalist=
-      !!fin.published&&
-      Array.isArray(fin.groups)&&
-      fin.groups.some(group=>
-        group.no===myGroupNo&&!!myGroupNo
-      );
+    const finalist=isPublishedFinalist(fin,uid,myGroupNo);
 
     const chipMap={
       open:["開放中","open"],
       notyet:["未開放","notyet"],
       notstarted:["未開始","notyet"],
       closed:["已截止","closed"],
+      locked:["已結算鎖定","closed"],
       limited:["限入選","limited"]
     };
 
@@ -1208,7 +1220,9 @@ async function renderRound(){
       const n=rk.slice(1);
 
       const state=
-        rk==="r2"&&!finalist
+        locked
+          ?"locked"
+          :rk==="r2"&&!finalist
           ?"limited"
           :!up["round"+n+"Open"]
           ?"notyet"
@@ -1238,7 +1252,7 @@ async function renderRound(){
       status.className="statusbar sb-"+(
         state==="open"
           ?"open"
-          :state==="closed"
+          :state==="closed"||state==="locked"
           ?"closed"
           :state==="limited"
           ?"limited"
@@ -1366,11 +1380,7 @@ async function saveProjectTopic(){
     throw new Error("請先完成分組登錄。");
   }
 
-  const settings=await db.doc("settings/uploads").get({
-    source:"server"
-  });
-
-  const up=settings.exists?settings.data():{};
+  const up=await readWritableUploadSettings();
 
   if(
     !up.round1Open||
@@ -1505,12 +1515,17 @@ function uploadError(err,step){
   );
 }
 
-async function validateUpload(rk,uid){
-  const doc=await db.doc("settings/uploads").get({
-    source:"server"
-  });
+async function readWritableUploadSettings(){
+  const [settings,scoring]=await Promise.all([
+    db.doc("settings/uploads").get({source:"server"}),
+    db.doc("settings/scoring").get({source:"server"})
+  ]);
+  if(scoring.data()?.locked===true)throw new Error("本屆已結算鎖定，無法修改題目或上傳檔案。");
+  return settings.data()||{};
+}
 
-  const up=doc.exists?doc.data():{};
+async function validateUpload(rk,uid){
+  const up=await readWritableUploadSettings();
   const n=rk.slice(1);
 
   if(
@@ -1537,18 +1552,7 @@ async function validateUpload(rk,uid){
       source:"server"
     });
 
-    const finalists=finalistsDoc.exists
-      ?finalistsDoc.data()
-      :{};
-
-    const groupNo=groupDoc.data().groupNo;
-
-    if(
-      !groupNo||
-      !finalists.published||
-      !Array.isArray(finalists.groups)||
-      !finalists.groups.some(group=>group.no===groupNo)
-    ){
+    if(!isPublishedFinalist(finalistsDoc.data()||{},uid,groupDoc.data().groupNo)){
       throw new Error("第二次上傳僅開放入選組別。");
     }
   }
