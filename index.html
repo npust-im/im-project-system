@@ -272,6 +272,7 @@ html,body{overflow-x:hidden}
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="committee-finalists.js?v=agenda-order"></script>
 <script>
 const $=(s,el=document)=>el.querySelector(s);
 const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -361,7 +362,7 @@ function renderFinalists(){
   const host=$("#finalHost");const f=data.finalists;
   if(!loaded){host.innerHTML='<div class="empty">載入中…</div>';return;}
   if(!f.published||!f.groups.length){host.innerHTML='<div class="empty">第二階段入選名單尚未公布。</div>';return;}
-  const rows=f.groups.map((g,i)=>{
+  const rows=[...f.groups].sort((a,b)=>compareGroupNumbers(a.no,b.no)).map((g,i)=>{
     const names=[g.leader,g.m1,g.m2,g.m3].filter(Boolean).map(esc).join("、")||'<span style="color:var(--muted)">名單整理中</span>';
     return '<tr><td class="fnum">'+(i+1)+'</td><td class="ftt">'+esc(g.title||"")+'</td><td class="fnm">'+names+'</td></tr>';
   }).join("");

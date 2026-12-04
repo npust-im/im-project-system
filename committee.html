@@ -251,7 +251,7 @@ html,body{overflow-x:hidden}
 
 <script src="firebase-config.js"></script>
 <script src="committee-passbook.js"></script>
-<script src="committee-finalists.js?v=finalist-order"></script>
+<script src="committee-finalists.js?v=agenda-order"></script>
 <script>
 const $=(s,el=document)=>el.querySelector(s);
 const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -261,7 +261,7 @@ const auth=firebase.auth(), db=firebase.firestore(), storage=firebase.storage();
 try{db.enablePersistence({synchronizeTabs:true}).catch(function(){});}catch(_){}
 
 let MY_UID=null, stage=1, view="s1";
-let allGroups=[], finalists={published:false,groups:[]}, myScores={}, scoring={};
+let allGroups=[], finalists={published:false,groups:[]}, agendaRows=[], myScores={}, scoring={};
 let gfilesMap={}, myDocs={};
 let scoreDrafts={1:{},2:{}};
 const savingScores=new Set();
@@ -396,7 +396,7 @@ function previewGroupHeader(gid,rk,slot){
   const index=groups.findIndex(g=>g.id===gid);
   const group=groups[index];
   if(!group)return false;
-  $("#previewTitle").textContent=(stage===2?"報告順序 "+group.reportOrder:group.groupNo||"未編號")+" · "+(group.topic||"未填題目");
+  $("#previewTitle").textContent=stageGroupLabel(group)+" · "+(group.topic||"未填題目");
   document.querySelectorAll("#listHost .grow").forEach(row=>row.classList.toggle("active-review",row.dataset.id===gid));
   $("#previewPrev").disabled=index<=0;
   $("#previewNext").disabled=index<0||index>=groups.length-1;
@@ -551,6 +551,10 @@ function subscribeLive(){
       watchStage2Submission();
       reRenderD();
     },()=>{}),
+    db.doc("settings/agenda").onSnapshot(d=>{
+      agendaRows=d.data()?.rows||[];
+      if(stage===2)reRenderD();
+    },()=>{}),
     db.collection("groups").onSnapshot(s=>{ allGroups=s.docs.map(x=>({id:x.id,...x.data()})).sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||""))); reRenderD(); },()=>{}),
     db.collection("groupFiles").onSnapshot(s=>{ gfilesMap={}; s.docs.forEach(x=>gfilesMap[x.id]=x.data()); reRenderD(); },()=>{}),
     db.collection("committeeScores").where("committeeUid","==",MY_UID).onSnapshot(s=>{
@@ -561,16 +565,18 @@ function subscribeLive(){
 }
 
 async function loadData(){
-  const [gs,fin,sc,scr,gf,docs]=await Promise.all([
+  const [gs,fin,sc,scr,gf,docs,agenda]=await Promise.all([
     db.collection("groups").get(),
     db.doc("settings/finalists").get(),
     db.collection("committeeScores").where("committeeUid","==",MY_UID).get(),
     db.doc("settings/scoring").get(),
     db.collection("groupFiles").get(),
-    db.doc("committeeDocs/"+MY_UID).get()
+    db.doc("committeeDocs/"+MY_UID).get(),
+    db.doc("settings/agenda").get()
   ]);
   allGroups=gs.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||"")));
   finalists=fin.exists?fin.data():{published:false,groups:[]};
+  agendaRows=agenda.data()?.rows||[];
   myScores=scoresFromSnapshot(sc);
   scoring=scr.exists?scr.data():{};
   gfilesMap={}; gf.docs.forEach(d=>gfilesMap[d.id]=d.data());
@@ -580,7 +586,13 @@ function groupsForStage(){
   const cur=allGroups.filter(g=>(g.cohort==="next"?"next":"current")==="current");
   if(stage===1) return cur;
   if(!finalists.published) return [];
-  return orderedCommitteeFinalists(cur,finalists.groups||[]);
+  const eligible=resolveCommitteeFinalists(cur,finalists.groups||[]);
+  return orderFinalistsByAgenda(eligible,agendaRows);
+}
+
+function stageGroupLabel(group){
+  if(stage===1)return group.groupNo||"未編號";
+  return group.reportOrder?"報告順序 "+group.reportOrder:"待排議程";
 }
 
 function oralRoundId(data){
@@ -670,7 +682,7 @@ $("#submitStage2").onclick=async()=>{
       const [current,submission]=await Promise.all([tx.get(db.doc("settings/finalists")),tx.get(lock)]);
       const data=current.data()||{};
       const roster=data.groups||[];
-      const resolved=orderedCommitteeFinalists(allGroups.filter(g=>g.cohort!=="next"),roster);
+      const resolved=resolveCommitteeFinalists(allGroups.filter(g=>g.cohort!=="next"),roster);
       if(oralRoundId(data)!==state.round||!data.published||roster.length!==scores.size||
         resolved.length!==scores.size||resolved.some(g=>!scores.has(g.id))){
         throw new Error("入選名單已有更新，請確認後再送出。");
@@ -704,7 +716,7 @@ function updateStageHint(list=groupsForStage()){
   const done=list.filter(g=>{const v=myScores[stage+"__"+g.id];return v===0||v;}).length;
   const base = stage===1
     ? "請點「瀏覽報告／簡報／補充」，在頁面內審閱後評定第一階段書面成績（0–100），每組可分別儲存。"
-    : (finalists.published ? "請依報告順序評分（0–100）。所有分數確認後，按下方「全部送出」。" : "第二階段入選名單尚未公布。");
+    : (finalists.published ? "報告順序依當天發表議程排列。所有分數確認後，按下方「全部送出」。" : "第二階段入選名單尚未公布。");
   $("#stageHint").textContent = base + (list.length ? "（已完成 "+done+"／"+list.length+" 組）" : "");
 }
 function render(){
@@ -721,7 +733,7 @@ function render(){
   host.innerHTML=list.map(g=>{
     const v=scoreValue(stage,g.id);
     return '<div class="grow'+(activePreview?.gid===g.id?' active-review':'')+'" data-score-stage="'+stage+'" data-id="'+esc(g.id)+'">'+
-      '<span class="gno mono">'+(stage===2?'<span class="hint">報告順序</span> '+g.reportOrder:esc(g.groupNo||"未編號"))+'</span>'+
+      '<span class="gno mono">'+esc(stageGroupLabel(g))+'</span>'+
       '<span class="gtitle">'+esc(g.topic||"（未填題目）")+'</span>'+
       '<span class="gscore"><input type="number" min="0" max="100" step="1" inputmode="numeric" value="'+esc(v)+'" placeholder="0–100 整數" '+(open?"":"disabled")+'><span class="unit">分</span></span>'+
       '<button class="btn btn-primary btn-sm" data-act="save" '+(open&&!savingScores.has(stage+'__'+g.id)?"":"disabled")+'>儲存</button>'+

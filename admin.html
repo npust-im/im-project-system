@@ -403,9 +403,8 @@ table.stab .na{color:#b9c2c8}
         <input id="topN" type="number" min="1" style="width:80px">
         <span>組</span>
         <button class="btn btn-sm" id="fillFromRank">帶入</button>
-        <button type="button" class="btn btn-sm" id="applyAgendaOrder">套用已儲存的議程順序</button>
       </div>
-      <p class="hint">委員第二階段依這份名單的順序顯示。調整後請按「儲存名單」。</p>
+      <p class="hint">首頁入選名單依組別編號排列。</p>
       <div id="finalHost"></div>
       <div class="actions">
         <button class="btn btn-sm" id="addFinal">＋ 新增組別</button>
@@ -417,6 +416,7 @@ table.stab .na{color:#b9c2c8}
 
     <section class="panel">
       <div class="panel-head"><h2>口頭發表當天議程</h2></div>
+      <p class="hint">委員第二階段的報告順序依這裡已儲存的發表小組排列。</p>
       <label class="chk"><input type="checkbox" id="agPublished"> 顯示於首頁</label>
       <div class="grid2">
         <div><label for="agTitle">標題</label><input id="agTitle" type="text"></div>
@@ -735,7 +735,7 @@ table.stab .na{color:#b9c2c8}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="firebase-config.js"></script>
 <script src="committee-passbook.js"></script>
-<script src="committee-finalists.js?v=finalist-order"></script>
+<script src="committee-finalists.js?v=agenda-order"></script>
 
 <script>
 "use strict";
@@ -1587,14 +1587,12 @@ function syncFinalFromDOM(){
 }
 
 function renderFinalists(){
+  state.finalists.groups.sort((a,b)=>compareGroupNumbers(a.no,b.no));
   $("#finalHost").innerHTML=state.finalists.groups.map((g,idx)=>`
     <div class="acc-item" data-idx="${idx}">
       <div class="acc-head">
-        <span class="hint">報告順序 ${idx+1}</span>
         <span class="acc-no fh-no">${esc(g.no||"未編號")}</span>
         <span class="acc-leader fh-title">${esc(g.title||"（未帶入）")}</span>
-        <button type="button" class="btn btn-sm" data-move-final="-1" ${idx===0?"disabled":""}>上移</button>
-        <button type="button" class="btn btn-sm" data-move-final="1" ${idx===state.finalists.groups.length-1?"disabled":""}>下移</button>
         <span class="acc-chev">▾</span>
       </div>
       <div class="acc-body">
@@ -1655,21 +1653,6 @@ $("#finalHost").addEventListener("input",e=>{
 });
 
 $("#finalHost").addEventListener("click",e=>{
-  const move=e.target.closest("[data-move-final]");
-  if(move){
-    const index=Number(move.closest(".acc-item").dataset.idx);
-    const target=index+Number(move.dataset.moveFinal);
-    syncFinalFromDOM();
-    const groups=state.finalists.groups;
-    if(target<0||target>=groups.length)return;
-    const [moved]=groups.splice(index,1);
-    groups.splice(target,0,moved);
-    renderFinalists();
-    const row=$('#finalHost [data-idx="'+target+'"]');
-    const next=$('[data-move-final="'+move.dataset.moveFinal+'"]',row);
-    (next.disabled?$("[data-move-final]:not(:disabled)",row):next)?.focus();
-    return;
-  }
   const head=e.target.closest(".acc-head");
 
   if(head){
@@ -1686,36 +1669,9 @@ $("#finalHost").addEventListener("click",e=>{
   renderFinalists();
 });
 
-$("#applyAgendaOrder").onclick=async e=>{
-  const button=e.currentTarget;
-  if(button.disabled)return;
-  button.disabled=true;
-  try{
-    const saved=(await db.doc("settings/agenda").get({source:"server"})).data();
-    const order=new Map();
-    for(const row of saved?.rows||[]){
-      if(row.gid&&!order.has(row.gid))order.set(row.gid,order.size);
-    }
-    syncFinalFromDOM();
-    const findGroup=finalistGroupLookup(currentGroupList());
-    const position=entry=>order.get(findGroup(entry)?.id)??order.size;
-    const groups=state.finalists.groups;
-    if(!groups.some(entry=>position(entry)<order.size)){
-      flash("finalMsg","已儲存的議程沒有對應的入選組別。",false);
-      return;
-    }
-    groups.sort((a,b)=>position(a)-position(b));
-    renderFinalists();
-    flash("finalMsg","已套用到名單，請確認後按「儲存名單」。");
-  }catch(error){
-    flash("finalMsg","讀取議程失敗："+(error.code||error.message),false);
-  }finally{
-    button.disabled=false;
-  }
-};
-
 $("#saveFinal").onclick=async()=>{
   syncFinalFromDOM();
+  renderFinalists();
 
   try{
     await db.doc("settings/finalists").set({
@@ -3695,7 +3651,7 @@ function committeeCompute(stage,usePop){
   let groups=currentGroupList();
 
   if(stage===2){
-    const finalists=new Set(orderedCommitteeFinalists(groups,state.finalists.groups||[]).map(g=>g.id));
+    const finalists=new Set(resolveCommitteeFinalists(groups,state.finalists.groups||[]).map(g=>g.id));
     groups=groups.filter(g=>finalists.has(g.id));
   }
 
@@ -3887,7 +3843,7 @@ function renderCmtProgress(){
   const current=currentGroupList();
   const stage1Ids=new Set(current.map(g=>g.id));
   const stage2Ids=new Set(
-    orderedCommitteeFinalists(current,state.finalists.groups||[])
+    resolveCommitteeFinalists(current,state.finalists.groups||[])
       .map(g=>g.id)
   );
 
@@ -3938,16 +3894,7 @@ $("#fillFromRank").onclick=()=>{
   let n=Number.parseInt($("#topN").value,10);
   if(!n||n<1)n=Math.ceil(rows.length/2);
 
-  const compareGroupNo=new Intl.Collator("zh-Hant",{numeric:true}).compare;
-  const finalists=rows.slice(0,n).sort((a,b)=>{
-    const left=String(a.groupNo??"").trim();
-    const right=String(b.groupNo??"").trim();
-    if(!left)return right?1:0;
-    if(!right)return -1;
-    return compareGroupNo(left,right);
-  });
-
-  state.finalists.groups=finalists.map(r=>({
+  state.finalists.groups=rows.slice(0,n).map(r=>({
     gid:r.gid,
     no:r.groupNo,
     title:r.topic,
@@ -4489,7 +4436,7 @@ if("serviceWorker" in navigator){
 
   document.addEventListener("click",function(e){
     var b=e.target.closest("button.btn");
-    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#applyAgendaOrder,[data-move-final],[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
+    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
 
     lastBtn=b;
     b.classList.add("btn-loading");
