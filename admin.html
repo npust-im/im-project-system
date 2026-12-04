@@ -783,9 +783,13 @@ table.stab .na{color:#b9c2c8}
         <section class="panel">
           <div class="panel-head">
             <h2>校外委員第二階段模擬成績</h2>
-            <button class="btn btn-sm" data-xlsx="p2">下載 Excel</button>
+            <div>
+              <button class="btn btn-sm" data-xlsx="p2">下載 Excel</button>
+              <button type="button" class="btn btn-sm btn-primary" id="downloadPracticeAwards" disabled>匯出得獎名單</button>
+            </div>
           </div>
           <div id="practiceCs2Host"></div>
+          <p class="msg" id="practiceAwardMsg" role="status"></p>
         </section>
       </div>
     </div>
@@ -2252,6 +2256,7 @@ let practiceBusy=false;
 let practiceControllerStop=null;
 let stopPracticeScores=null;
 let practiceScores=[];
+let practiceAwardBusy=false;
 
 function renderPracticeControls(){
   const active=practiceSettings?.status==="active";
@@ -4153,9 +4158,14 @@ async function readVerifiedCommitteeScores(stage,round){
 function renderPracticeTables(){
   const visible=practiceAvailable&&practiceSettings?.status==="active";
   $("#practiceScoreTables").classList.toggle("hidden",!visible);
-  if(!visible)return;
+  if(!visible){
+    $("#downloadPracticeAwards").disabled=true;
+    return;
+  }
   renderCommitteeTable(1,"practiceCs1Host",PRACTICE_SD_MODE,practiceScores);
-  renderCommitteeTable(2,"practiceCs2Host",PRACTICE_SD_MODE,practiceScores);
+  const rows=committeeRowsRaw(2,PRACTICE_SD_MODE,practiceScores);
+  scoreTable("practiceCs2Host",committeeCols(),rows);
+  $("#downloadPracticeAwards").disabled=practiceAwardBusy||!rows.some(row=>row.rank);
   renderCmtProgress("practiceProgress",practiceScores);
 }
 
@@ -4500,6 +4510,53 @@ function xlsxDownload(sheets,filename){
 
 let awardEditor={};
 
+function awardEntry(row,award){
+  return {
+    gid:row.gid,groupNo:row.groupNo,topic:row.topic,advisor:row.advisor,
+    students:[row.leaderName,row.m1name,row.m2name,row.m3name].filter(Boolean),award
+  };
+}
+
+function downloadAwardFile(blob,title){
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement("a");
+  link.href=url;
+  link.download=safeName(title)+".xlsx";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+}
+
+$("#downloadPracticeAwards").onclick=async()=>{
+  const button=$("#downloadPracticeAwards");
+  if(button.disabled||!practiceAvailable||practiceSettings?.status!=="active")return;
+  if(typeof XLSX==="undefined"||typeof JSZip==="undefined"){
+    flash("practiceAwardMsg","Excel 套件尚未載入，請重新整理後再試。",false);
+    return;
+  }
+
+  const {runId}=practiceSettings;
+  const entries=committeeRowsRaw(2,PRACTICE_SD_MODE,practiceScores).filter(row=>row.rank)
+    .slice(0,3+defaultMeritCount).map(row=>awardEntry(row,awardName(row.rank))).reverse();
+  if(!entries.length)return;
+
+  practiceAwardBusy=true;
+  button.disabled=true;
+  try{
+    const title=awardListTitle(savedAcademicYear)+"（模擬）";
+    const blob=await awardListWorkbook(title,entries);
+    if(!practiceAvailable||practiceSettings?.status!=="active"||practiceSettings.runId!==runId)return;
+    downloadAwardFile(blob,title);
+    flash("practiceAwardMsg","模擬得獎名單已匯出。");
+  }catch(error){
+    flash("practiceAwardMsg","匯出失敗："+(error.message||error.code),false);
+  }finally{
+    practiceAwardBusy=false;
+    renderPracticeTables();
+  }
+};
+
 function awardRoundId(snapshot){
   return snapshot.data()?.oralRoundId||"current";
 }
@@ -4652,11 +4709,7 @@ $("#awardSetup").addEventListener("submit",async e=>{
       const nextStep=ranking.length>=editing.topCount?"請調整佳作組數，或在成績齊備後再帶入。":"請在成績齊備後再帶入。";
       throw new Error("目前只有 "+ranking.length+" 組有正式第二階段成績，設定需要 "+total+" 組。"+nextStep);
     }
-    editing.entries=ranking.slice(0,total).map((row,index)=>({
-      gid:row.gid,groupNo:row.groupNo,topic:row.topic,advisor:row.advisor,
-      students:[row.leaderName,row.m1name,row.m2name,row.m3name].filter(Boolean),
-      award:awards[index]
-    }));
+    editing.entries=ranking.slice(0,total).map((row,index)=>awardEntry(row,awards[index]));
     awards.forEach((award,index)=>editing.awards[index]=award);
     editing.rankingPlanId=plan.id;
     editing.setupEdited=false;
@@ -4733,14 +4786,7 @@ $("#downloadAwards").onclick=async()=>{
     if(!committeePlanComplete(plan)||record.rankingPlanId!==plan.id)throw new Error("請重新帶入已確認的正式排名並儲存。");
     const blob=await awardListWorkbook(title,[...record.entries].reverse());
     if(awardEditor!==editing)return;
-    const url=URL.createObjectURL(blob);
-    const link=document.createElement("a");
-    link.href=url;
-    link.download=safeName(title)+".xlsx";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),5000);
+    downloadAwardFile(blob,title);
     flash("awardMsg","Excel 已匯出。");
   }catch(error){
     if(awardEditor===editing)flash("awardMsg","匯出失敗："+(error.message||error.code),false);
