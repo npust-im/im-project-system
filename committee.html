@@ -212,6 +212,7 @@ html,body{overflow-x:hidden}
     <div class="tab" id="tab2">第二階段（口頭）<span class="tchip" id="chip2"></span></div>
     <div class="tab" id="tab3">個人資料（匯款用）</div>
   </div>
+  <p class="statusbar sb-notyet hidden" id="practiceNotice" role="status"></p>
   <div id="scoreArea">
     <div id="reviewLayout" class="review-layout">
       <div id="reviewList" class="review-list">
@@ -252,6 +253,7 @@ html,body{overflow-x:hidden}
 <script src="firebase-config.js"></script>
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
+<script src="committee-simulation.js"></script>
 <script>
 const $=(s,el=document)=>el.querySelector(s);
 const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -266,6 +268,9 @@ let gfilesMap={}, myDocs={};
 let scoreDrafts={1:{},2:{}};
 const savingScores=new Set();
 let stopLiveListeners=[];
+let stopScores=null;
+let scoreMode=null;
+let practiceEnded=false;
 let stopStage2Submission=null;
 let stage2Submission=null;
 let submittingStage2=false;
@@ -274,14 +279,14 @@ const SLOT_LABEL={report:"報告",slides:"簡報",extra:"補充資料"};
 function show(v){["bootView","loginView","denyView","cmView"].forEach(x=>$("#"+x).classList.toggle("hidden",x!==v));}
 function notPast(iso){ if(!iso) return true; const t=new Date(iso).getTime(); return isNaN(t) || Date.now()<t; }
 function afterStart(iso){ if(!iso) return true; const t=new Date(iso).getTime(); return isNaN(t) || Date.now()>=t; }
-function stageStatusOf(st){ if(st===2&&stage2Submission?.submitted)return 'submitted'; if(scoring["c"+st+"open"]===false) return 'notyet'; if(!afterStart(scoring["c"+st+"Start"])) return 'notstarted'; if(scoring.locked===true||!notPast(scoring["c"+st+"Deadline"])) return 'closed'; return 'open'; }
+function stageStatusOf(st){ if(st===2&&stage2Submission?.submitted)return 'submitted'; if(scoreMode?.runId)return 'open'; if(scoring["c"+st+"open"]===false) return 'notyet'; if(!afterStart(scoring["c"+st+"Start"])) return 'notstarted'; if(scoring.locked===true||!notPast(scoring["c"+st+"Deadline"])) return 'closed'; return 'open'; }
 function stageStatus(){ return stageStatusOf(stage); }
-function stageOpen(){ return stageStatus()==='open'&&(stage!==2||!submittingStage2&&!stage2Submission?.loading); }
+function stageOpen(){ return scoreMode?.ready&&!practiceEnded&&stageStatus()==='open'&&(stage!==2||!submittingStage2&&!stage2Submission?.loading); }
 function fmtDL(iso){ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return ""; const p=x=>String(x).padStart(2,"0"); return d.getFullYear()+"/"+p(d.getMonth()+1)+"/"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes()); }
 function stageNotice(){
   const s=stageStatus(), dl=fmtDL(scoring["c"+stage+"Deadline"]), st=fmtDL(scoring["c"+stage+"Start"]);
   const label = s==='submitted' ? '第二階段成績已全部送出，僅供檢視'
-    : s==='open' ? ('評分開放中'+(dl?('（截止時間 '+dl+'）'):''))
+    : s==='open' ? (scoreMode?.runId?'模擬評分開放中':'評分開放中'+(dl?('（截止時間 '+dl+'）'):''))
     : s==='notstarted' ? ('評分尚未開始'+(st?('（開始時間 '+st+'）'):'')+'，僅供檢視')
     : s==='closed' ? ('評分已截止'+(dl?('（截止時間 '+dl+'）'):'')+'，僅供檢視')
     : '評分尚未開放，僅供檢視';
@@ -293,11 +298,18 @@ function updateChips(){ const map={open:['開放中','open'],notyet:['未開放'
 auth.onAuthStateChanged(async user=>{
   stopLiveListeners.forEach(stop=>stop());
   stopLiveListeners=[];
+  stopScores?.();
+  stopScores=null;
+  scoreMode=null;
+  practiceEnded=false;
+  scoreDrafts={1:{},2:{}};
+  myScores={};
+  updatePracticeNotice();
   stopStage2Submission?.();
   stopStage2Submission=null;
   stage2Submission=null;
   $("#stage2SubmitMsg").textContent="";
-  if(!user){ scoreDrafts={1:{},2:{}}; MY_UID=null; closePreview(); $("#topRight").innerHTML='<a href="index.html">回首頁</a>'; show("loginView"); return; }
+  if(!user){ MY_UID=null; closePreview(); $("#topRight").innerHTML='<a href="index.html">回首頁</a>'; show("loginView"); return; }
   try{
     const u=await db.doc("users/"+user.uid).get();
     if(u.exists && u.data().role==="committee"){
@@ -346,10 +358,11 @@ let _rrT=null;
 function reRenderD(){ clearTimeout(_rrT); _rrT=setTimeout(reRender,120); }
 function applyScoringState(){
   updateChips();
+  updatePracticeNotice();
   const open=stageOpen();
   $("#notice").innerHTML = stageNotice();
   document.querySelectorAll("#listHost .grow input, #listHost [data-act=save]").forEach(el=>{
-    el.disabled=!open||(el.matches("button")&&savingScores.has(stage+"__"+el.closest(".grow").dataset.id));
+    el.disabled=!open||(el.matches("button")&&savingScores.has(activeSaveKey(stage,el.closest(".grow").dataset.id)));
   });
   updateStage2Controls();
 }
@@ -542,13 +555,66 @@ function scoresFromSnapshot(snapshot){
   }));
 }
 
-function subscribeLive(){
+function scoreCollectionPath(runId){
+  return runId?simulationCollectionPath(runId,"scores"):"committeeScores";
+}
+
+function activeSaveKey(st,gid){
+  return (scoreMode?.runId||"")+"|"+st+"|"+gid;
+}
+
+function stage2ScoreSaving(){
+  return [...savingScores].some(key=>key.startsWith(activeSaveKey(2,"")));
+}
+
+function updatePracticeNotice(){
+  const banner=$("#practiceNotice");
+  const text=practiceEnded?"模擬評分已結束。請重新整理後再進行正式評分。"
+    :scoreMode?.runId?"模擬評分中。此處的成績會儲存到測試區。":"";
+  banner.textContent=text;
+  banner.classList.toggle("hidden",!text);
+}
+
+function setScoreMode(runId){
+  if(scoreMode?.runId===runId)return;
+  practiceEnded=!!(scoreMode?.runId&&!runId);
+  const mode={runId,ready:false};
+  scoreMode=mode;
+  myScores={};
+  scoreDrafts={1:{},2:{}};
+  stopScores?.();
+  stopScores=db.collection(scoreCollectionPath(runId)).where("committeeUid","==",MY_UID)
+    .onSnapshot({includeMetadataChanges:true},snapshot=>{
+      if(scoreMode!==mode||snapshot.metadata.fromCache&&!mode.ready)return;
+      mode.ready=true;
+      myScores=scoresFromSnapshot(snapshot);
+      reRenderD();
+    },()=>{
+      if(scoreMode!==mode)return;
+      mode.ready=false;
+      reRenderD();
+    });
   watchStage2Submission();
+  updatePracticeNotice();
+  reRender();
+}
+
+function subscribeLive(){
+  const uid=MY_UID;
   stopLiveListeners=[
+    db.doc(committeeSimulationPath).onSnapshot({includeMetadataChanges:true},snapshot=>{
+      if(uid!==MY_UID||snapshot.metadata.fromCache)return;
+      const control=snapshot.data();
+      setScoreMode(control?.status==="active"&&control.committeeUid===uid?control.runId:"");
+    },error=>{
+      if(uid!==MY_UID)return;
+      if(error.code==="permission-denied"&&!scoreMode)setScoreMode("");
+      else if(scoreMode){scoreMode.ready=false;reRenderD();}
+    }),
     db.doc("settings/scoring").onSnapshot(d=>{ scoring=d.exists?d.data():{}; applyScoringState(); },()=>{}),
     db.doc("settings/finalists").onSnapshot(d=>{
       finalists=d.exists?d.data():{published:false,groups:[]};
-      watchStage2Submission();
+      if(scoreMode)watchStage2Submission();
       reRenderD();
     },()=>{}),
     db.doc("settings/agenda").onSnapshot(d=>{
@@ -556,19 +622,14 @@ function subscribeLive(){
       if(stage===2)reRenderD();
     },()=>{}),
     db.collection("groups").onSnapshot(s=>{ allGroups=s.docs.map(x=>({id:x.id,...x.data()})).sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||""))); reRenderD(); },()=>{}),
-    db.collection("groupFiles").onSnapshot(s=>{ gfilesMap={}; s.docs.forEach(x=>gfilesMap[x.id]=x.data()); reRenderD(); },()=>{}),
-    db.collection("committeeScores").where("committeeUid","==",MY_UID).onSnapshot(s=>{
-      myScores=scoresFromSnapshot(s);
-      reRenderD();
-    },()=>{})
+    db.collection("groupFiles").onSnapshot(s=>{ gfilesMap={}; s.docs.forEach(x=>gfilesMap[x.id]=x.data()); reRenderD(); },()=>{})
   ];
 }
 
 async function loadData(){
-  const [gs,fin,sc,scr,gf,docs,agenda]=await Promise.all([
+  const [gs,fin,scr,gf,docs,agenda]=await Promise.all([
     db.collection("groups").get(),
     db.doc("settings/finalists").get(),
-    db.collection("committeeScores").where("committeeUid","==",MY_UID).get(),
     db.doc("settings/scoring").get(),
     db.collection("groupFiles").get(),
     db.doc("committeeDocs/"+MY_UID).get(),
@@ -577,7 +638,6 @@ async function loadData(){
   allGroups=gs.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||"")));
   finalists=fin.exists?fin.data():{published:false,groups:[]};
   agendaRows=agenda.data()?.rows||[];
-  myScores=scoresFromSnapshot(sc);
   scoring=scr.exists?scr.data():{};
   gfilesMap={}; gf.docs.forEach(d=>gfilesMap[d.id]=d.data());
   myDocs=docs.exists?docs.data():{};
@@ -585,7 +645,7 @@ async function loadData(){
 function groupsForStage(){
   const cur=allGroups.filter(g=>(g.cohort==="next"?"next":"current")==="current");
   if(stage===1) return cur;
-  if(!finalists.published) return [];
+  if(!stage2RosterVisible()) return [];
   const eligible=resolveCommitteeFinalists(cur,finalists.groups||[]);
   return orderFinalistsByAgenda(eligible,agendaRows);
 }
@@ -599,18 +659,24 @@ function oralRoundId(data){
   return data.oralRoundId||"current";
 }
 
-function submissionRef(round,uid){
-  return db.doc("committeeStage2Submissions/"+round+"/members/"+uid);
+function stage2RosterVisible(){
+  return finalists.published||!!scoreMode?.runId;
+}
+
+function submissionRef(round,uid,runId){
+  return db.doc(runId?simulationCollectionPath(runId,"submissions")+"/"+uid
+    :"committeeStage2Submissions/"+round+"/members/"+uid);
 }
 
 function watchStage2Submission(){
   const round=oralRoundId(finalists);
-  if(stage2Submission?.round===round)return;
+  const runId=scoreMode?.runId||"";
+  if(stage2Submission?.round===round&&stage2Submission.runId===runId)return;
   stopStage2Submission?.();
-  const state={round,loading:true,available:false,submitted:false};
+  const state={round,runId,loading:true,available:false,submitted:false};
   stage2Submission=state;
   $("#stage2SubmitMsg").textContent="";
-  stopStage2Submission=submissionRef(round,MY_UID).onSnapshot({includeMetadataChanges:true},snapshot=>{
+  stopStage2Submission=submissionRef(round,MY_UID,runId).onSnapshot({includeMetadataChanges:true},snapshot=>{
     if(stage2Submission!==state)return;
     state.loading=snapshot.metadata.fromCache&&!snapshot.exists;
     state.available=!snapshot.metadata.fromCache;
@@ -640,16 +706,15 @@ function stage2Complete(list){
 }
 
 function updateStage2Controls(list=groupsForStage()){
-  const visible=stage===2&&finalists.published;
+  const visible=stage===2&&stage2RosterVisible();
   $("#stage2SubmitControls").classList.toggle("hidden",!visible);
   if(!visible)return;
   const state=stage2Submission;
   const btn=$("#submitStage2");
   btn.classList.toggle("hidden",!!state?.submitted);
-  btn.disabled=!stageOpen()||!state?.available||!stage2Complete(list)||
-    [...savingScores].some(key=>key.startsWith("2__"));
+  btn.disabled=!stageOpen()||!state?.available||!stage2Complete(list)||stage2ScoreSaving();
   const filled=list.filter(g=>validScore(scoreValue(2,g.id))).length;
-  const hint=state?.submitted?"這一屆的口頭評分已送出，成績已鎖定。"
+  const hint=state?.submitted?(state.runId?"模擬口頭評分已送出，測試分數已鎖定。":"這一屆的口頭評分已送出，成績已鎖定。")
     :submittingStage2?"送出中…"
     :state?.loading?"確認送出狀態中…"
     :!state?.available?"暫時無法確認送出狀態。請重新整理，或聯絡系辦確認 Firestore 規則。"
@@ -666,13 +731,12 @@ function committeeScoreFields(uid,gid,st,n){
 $("#submitStage2").onclick=async()=>{
   const state=stage2Submission;
   const list=groupsForStage();
-  if(stage!==2||!stageOpen()||!state?.available||!stage2Complete(list)||
-    [...savingScores].some(key=>key.startsWith("2__")))return;
-  if(!confirm("確定送出這 "+list.length+" 組的第二階段成績？送出後將鎖定。"))return;
+  if(stage!==2||!stageOpen()||!state?.available||!stage2Complete(list)||stage2ScoreSaving())return;
+  if(!confirm("確定送出這 "+list.length+" 組的第二階段"+(state.runId?"模擬":"")+"成績？送出後將鎖定。"))return;
 
   const uid=MY_UID;
   const scores=new Map(list.map(g=>[g.id,Number(scoreValue(2,g.id))]));
-  const lock=submissionRef(state.round,uid);
+  const lock=submissionRef(state.round,uid,state.runId);
   const msg=$("#stage2SubmitMsg");
   msg.textContent="";
   submittingStage2=true;
@@ -683,13 +747,13 @@ $("#submitStage2").onclick=async()=>{
       const data=current.data()||{};
       const roster=data.groups||[];
       const resolved=resolveCommitteeFinalists(allGroups.filter(g=>g.cohort!=="next"),roster);
-      if(oralRoundId(data)!==state.round||!data.published||roster.length!==scores.size||
+      if(oralRoundId(data)!==state.round||(!data.published&&!state.runId)||roster.length!==scores.size||
         resolved.length!==scores.size||resolved.some(g=>!scores.has(g.id))){
         throw new Error("入選名單已有更新，請確認後再送出。");
       }
       if(submission.exists)return false;
       for(const [gid,value] of scores){
-        tx.set(db.doc("committeeScores/2__"+gid+"__"+uid),committeeScoreFields(uid,gid,2,value),{merge:true});
+        tx.set(db.doc(scoreCollectionPath(state.runId)+"/2__"+gid+"__"+uid),committeeScoreFields(uid,gid,2,value),{merge:true});
       }
       tx.set(lock,{submittedAt:firebase.firestore.FieldValue.serverTimestamp()});
       return true;
@@ -716,7 +780,7 @@ function updateStageHint(list=groupsForStage()){
   const done=list.filter(g=>{const v=myScores[stage+"__"+g.id];return v===0||v;}).length;
   const base = stage===1
     ? "請點「瀏覽報告／簡報／補充」，在頁面內審閱後評定第一階段書面成績（0–100），每組可分別儲存。"
-    : (finalists.published ? "報告順序依當天發表議程排列。所有分數確認後，按下方「全部送出」。" : "第二階段入選名單尚未公布。");
+    : (stage2RosterVisible() ? "報告順序依當天發表議程排列。所有分數確認後，按下方「全部送出」。" : "第二階段入選名單尚未公布。");
   $("#stageHint").textContent = base + (list.length ? "（已完成 "+done+"／"+list.length+" 組）" : "");
 }
 function render(){
@@ -728,7 +792,7 @@ function render(){
   updateStageHint(list);
   updateStage2Controls(list);
   const host=$("#listHost");
-  if(!list.length){ host.innerHTML='<div class="empty">'+(stage===2&&!finalists.published?"入選名單公布後即可評分。":"目前沒有可評分的組別。")+'</div>'; return; }
+  if(!list.length){ host.innerHTML='<div class="empty">'+(stage===2&&!stage2RosterVisible()?"入選名單公布後即可評分。":"目前沒有可評分的組別。")+'</div>'; return; }
   const rk = stage===1 ? "r1" : "r2";
   host.innerHTML=list.map(g=>{
     const v=scoreValue(stage,g.id);
@@ -736,7 +800,7 @@ function render(){
       '<span class="gno mono">'+esc(stageGroupLabel(g))+'</span>'+
       '<span class="gtitle">'+esc(g.topic||"（未填題目）")+'</span>'+
       '<span class="gscore"><input type="number" min="0" max="100" step="1" inputmode="numeric" value="'+esc(v)+'" placeholder="0–100 整數" '+(open?"":"disabled")+'><span class="unit">分</span></span>'+
-      '<button class="btn btn-primary btn-sm" data-act="save" '+(open&&!savingScores.has(stage+'__'+g.id)?"":"disabled")+'>儲存</button>'+
+      '<button class="btn btn-primary btn-sm" data-act="save" '+(open&&!savingScores.has(activeSaveKey(stage,g.id))?"":"disabled")+'>儲存</button>'+
       '<span class="rmsg msg" data-msg></span>'+
       '<div class="gfiles">'+filesWidget(g,rk)+'</div>'+
     '</div>';
@@ -896,19 +960,22 @@ $("#listHost").addEventListener("click",async e=>{
   if(raw===""){ msg.textContent="請輸入分數。"; msg.className="rmsg msg err"; return; }
   const n=Number(raw);
   if(!Number.isInteger(n)||n<0||n>100){ msg.textContent="需 0–100 整數"; msg.className="rmsg msg err"; return; }
-  const saveKey=savedStage+"__"+gid;
+  const mode=scoreMode;
+  const uid=MY_UID;
+  const saveKey=activeSaveKey(savedStage,gid);
   if(savingScores.has(saveKey))return;
   savingScores.add(saveKey);
   b.disabled=true;
   updateStage2Controls();
   try{
-    const id=savedStage+"__"+gid+"__"+MY_UID;
-    await db.doc("committeeScores/"+id).set(committeeScoreFields(MY_UID,gid,savedStage,n),{merge:true});
+    const id=savedStage+"__"+gid+"__"+uid;
+    await db.doc(scoreCollectionPath(mode.runId)+"/"+id).set(committeeScoreFields(uid,gid,savedStage,n),{merge:true});
+    if(scoreMode!==mode)return;
     myScores[savedStage+"__"+gid]=n; if(stage===savedStage&&view!=="docs")updateStageHint(); if(scoreDrafts[savedStage][gid]===raw)delete scoreDrafts[savedStage][gid]; msg.textContent="已儲存"; msg.className="rmsg msg ok"; setTimeout(()=>{msg.textContent="";},2200);
-  }catch(err){ msg.textContent="儲存失敗："+(err.code||err.message); msg.className="rmsg msg err"; }
+  }catch(err){ if(scoreMode===mode){msg.textContent="儲存失敗："+(err.code||err.message); msg.className="rmsg msg err";} }
   finally{
     savingScores.delete(saveKey);
-    b.disabled=stageStatusOf(savedStage)!=="open";
+    b.disabled=scoreMode!==mode||stageStatusOf(savedStage)!=="open";
     if(stage===savedStage){
       const currentRow=[...document.querySelectorAll("#listHost .grow")].find(r=>r.dataset.id===gid);
       if(currentRow)currentRow.querySelector('[data-act="save"]').disabled=!stageOpen();

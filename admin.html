@@ -599,6 +599,20 @@ table.stab .na{color:#b9c2c8}
     </section>
 
     <section class="panel">
+      <div class="panel-head"><h2>模擬評分</h2></div>
+      <p class="hint">指定委員可用平常的帳號測試兩個階段。這裡只顯示測試分數。</p>
+      <label for="practiceCommittee">測試委員帳號</label>
+      <select id="practiceCommittee" disabled></select>
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="startPractice" disabled>開啟模擬評分</button>
+        <button type="button" class="btn btn-danger hidden" id="clearPractice">關閉模擬並刪除測試分數</button>
+        <span class="msg" id="practiceStatus" role="status">載入中…</span>
+      </div>
+      <p class="msg" id="practiceActionMsg" role="status"></p>
+      <div id="practiceResults" class="hidden"></div>
+    </section>
+
+    <section class="panel">
       <div class="panel-head">
         <h2>委員個人資料（匯款用）</h2>
         <div>
@@ -736,6 +750,7 @@ table.stab .na{color:#b9c2c8}
 <script src="firebase-config.js"></script>
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
+<script src="committee-simulation.js"></script>
 
 <script>
 "use strict";
@@ -1020,6 +1035,7 @@ async function loadAll(){
 
   await loadLeaders();
   await loadCommitteeDocs();
+  startPracticeControl();
 
   loadStorageUsage();
   startStorageBanner();
@@ -2138,7 +2154,144 @@ async function loadAccounts(){
   renderAccList("teacherAccList",all.filter(u=>u.role==="teacher"));
   renderAccList("committeeAccList",all.filter(u=>u.role==="committee"));
   renderCommitteeDocs();
+  renderPracticeAccounts();
 }
+
+let practiceSettings=null;
+let practiceAvailable=false;
+let practiceBusy=false;
+let practiceControllerStop=null;
+let practiceResultListeners=[];
+let practiceScores=[];
+let practiceSubmitted=false;
+
+function renderPracticeAccounts(){
+  const select=$("#practiceCommittee");
+  const selected=practiceSettings?.status==="active"?practiceSettings.committeeUid:select.value;
+  select.innerHTML='<option value="">選擇委員</option>'+COMMITTEE.map(member=>
+    '<option value="'+esc(member.uid)+'">'+esc(member.name+"（"+member.email+"）")+'</option>'
+  ).join("");
+  select.value=selected;
+  renderPracticeControls();
+}
+
+function renderPracticeControls(){
+  const active=practiceSettings?.status==="active";
+  const cleaning=practiceSettings?.status==="cleaning";
+  const select=$("#practiceCommittee");
+  select.disabled=practiceBusy||!practiceAvailable||active||cleaning;
+  $("#startPractice").disabled=select.disabled||!select.value;
+  $("#startPractice").classList.toggle("hidden",active||cleaning);
+  const clear=$("#clearPractice");
+  clear.classList.toggle("hidden",!active&&!cleaning);
+  clear.disabled=practiceBusy||!practiceAvailable;
+  clear.textContent=cleaning?"繼續清除測試分數":"關閉模擬並刪除測試分數";
+  const member=COMMITTEE.find(c=>c.uid===practiceSettings?.committeeUid);
+  $("#practiceStatus").textContent=!practiceAvailable?"請確認已發布新版 Firestore 規則。"
+    :cleaning?"模擬已關閉，等待清除測試資料。"
+    :active?"模擬評分中 · "+(member?.name||"測試委員")
+    :"模擬評分已關閉。";
+  renderPracticeResults();
+}
+
+function renderPracticeResults(){
+  const host=$("#practiceResults");
+  const visible=practiceSettings?.status==="active"&&practiceAvailable;
+  host.classList.toggle("hidden",!visible);
+  if(!visible){host.replaceChildren();return;}
+
+  const rows=[...practiceScores].sort((a,b)=>a.stage-b.stage||
+    compareGroupNumbers(GROUPMAP[a.gid]?.groupNo,GROUPMAP[b.gid]?.groupNo));
+  host.innerHTML='<p class="hint">第二階段測試狀態 · '+(practiceSubmitted?"已全部送出":"尚未全部送出")+'</p>'+
+    (rows.length?'<div class="scoretable"><table class="stab">'+
+      '<thead><tr><th>階段</th><th>小組</th><th>測試分數</th></tr></thead><tbody>'+
+      rows.map(s=>{
+        const group=GROUPMAP[s.gid];
+        return '<tr><td>'+esc(s.stage)+'</td><td>'+esc(group?.groupNo||"未編號")+
+          ' '+esc(group?.topic||"")+'</td><td>'+esc(s.score)+'</td></tr>';
+      }).join("")+'</tbody></table></div>':'<p class="empty-note">尚無測試分數。</p>');
+}
+
+function stopPracticeControl(){
+  practiceControllerStop?.();
+  practiceControllerStop=null;
+  practiceResultListeners.forEach(stop=>stop());
+  practiceResultListeners=[];
+  practiceSettings=null;
+  practiceAvailable=false;
+  practiceScores=[];
+  practiceSubmitted=false;
+}
+
+function startPracticeControl(){
+  if(practiceControllerStop)return;
+  practiceControllerStop=db.doc(committeeSimulationPath).onSnapshot({includeMetadataChanges:true},snapshot=>{
+    if(snapshot.metadata.fromCache)return;
+    const next=snapshot.data()||null;
+    const changed=next?.runId!==practiceSettings?.runId||next?.status!==practiceSettings?.status;
+    practiceSettings=next;
+    practiceAvailable=true;
+    if(changed){
+      practiceResultListeners.forEach(stop=>stop());
+      practiceResultListeners=[];
+      practiceScores=[];
+      practiceSubmitted=false;
+      if(next?.status==="active"){
+        const run=next.runId;
+        practiceResultListeners=[
+          db.collection(simulationCollectionPath(run,"scores")).onSnapshot(s=>{
+            practiceScores=s.docs.map(d=>d.data());
+            renderPracticeResults();
+          },()=>{}),
+          db.doc(simulationCollectionPath(run,"submissions")+"/"+next.committeeUid).onSnapshot(s=>{
+            practiceSubmitted=s.exists;
+            renderPracticeResults();
+          },()=>{})
+        ];
+      }
+    }
+    renderPracticeAccounts();
+  },()=>{
+    stopPracticeControl();
+    renderPracticeControls();
+  });
+}
+
+$("#practiceCommittee").onchange=renderPracticeControls;
+$("#startPractice").onclick=async()=>{
+  const uid=$("#practiceCommittee").value;
+  const member=COMMITTEE.find(c=>c.uid===uid);
+  if(practiceBusy||!practiceAvailable||!member)return;
+  if(!confirm("確定讓「"+member.name+"」的帳號進入模擬評分？"))return;
+  practiceBusy=true;
+  renderPracticeControls();
+  try{
+    await openCommitteeSimulation(db,uid);
+    flash("practiceActionMsg","模擬評分已開啟。請用指定委員帳號登入測試。");
+  }catch(error){
+    flash("practiceActionMsg","開啟失敗："+(error.message||error.code),false);
+  }finally{
+    practiceBusy=false;
+    renderPracticeControls();
+  }
+};
+
+$("#clearPractice").onclick=async()=>{
+  const state=practiceSettings;
+  if(practiceBusy||!practiceAvailable||!state||state.status==="closed")return;
+  if(!confirm("確定關閉模擬並刪除這次的測試分數及送出紀錄？"))return;
+  practiceBusy=true;
+  renderPracticeControls();
+  try{
+    await clearCommitteeSimulation(db,state.runId);
+    flash("practiceActionMsg","已關閉模擬並刪除測試分數及送出紀錄。");
+  }catch(error){
+    flash("practiceActionMsg","清除失敗，可再次按「繼續清除測試分數」。"+(error.message||error.code),false);
+  }finally{
+    practiceBusy=false;
+    renderPracticeControls();
+  }
+};
 
 function renderAccList(hostId,rows){
   const host=$("#"+hostId);
@@ -4338,6 +4491,7 @@ $("#wipeStorage").onclick=async()=>{
 
 if(initFirebase()){
   auth.onAuthStateChanged(async user=>{
+    stopPracticeControl();
     if(!user){
       $("#topRight").innerHTML='<a href="index.html">回首頁</a>';
       show("loginView");
@@ -4436,7 +4590,7 @@ if("serviceWorker" in navigator){
 
   document.addEventListener("click",function(e){
     var b=e.target.closest("button.btn");
-    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
+    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#startPractice,#clearPractice,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
 
     lastBtn=b;
     b.classList.add("btn-loading");
