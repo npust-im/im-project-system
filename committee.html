@@ -253,12 +253,14 @@ html,body{overflow-x:hidden}
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-functions-compat.js"></script>
 
 <script src="firebase-config.js"></script>
 <script src="managed-storage.js"></script>
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
 <script src="committee-simulation.js?v=all-committee"></script>
+<script src="committee-formal.js"></script>
 <script>
 const $=(s,el=document)=>el.querySelector(s);
 const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -284,7 +286,18 @@ const SLOT_LABEL={report:"報告",slides:"簡報",extra:"補充資料"};
 function show(v){["bootView","loginView","denyView","cmView"].forEach(x=>$("#"+x).classList.toggle("hidden",x!==v));}
 function notPast(iso){ if(!iso) return true; const t=new Date(iso).getTime(); return isNaN(t) || Date.now()<t; }
 function afterStart(iso){ if(!iso) return true; const t=new Date(iso).getTime(); return isNaN(t) || Date.now()>=t; }
-function stageStatusOf(st){ if(submissionStatuses[st]?.submitted)return 'submitted'; if(scoreMode?.runId)return 'open'; if(scoring["c"+st+"open"]===false) return 'notyet'; if(!afterStart(scoring["c"+st+"Start"])) return 'notstarted'; if(scoring.locked===true||!notPast(scoring["c"+st+"Deadline"])) return 'closed'; return 'open'; }
+function stageStatusOf(st){
+  const state=submissionStatuses[st];
+  if(state?.submitted)return 'submitted';
+  if(scoreMode?.runId)return 'open';
+  if(scoring["c"+st+"open"]===false)return 'notyet';
+  if(!afterStart(scoring["c"+st+"Start"]))return 'notstarted';
+  if(scoring.locked===true||!notPast(scoring["c"+st+"Deadline"]))return 'closed';
+  if(!state?.plan)return 'unconfigured';
+  if(!state.plan.reviewerUids.includes(MY_UID))return 'unassigned';
+  if(st===2&&!finalists.published)return 'notyet';
+  return 'open';
+}
 function stageStatus(){ return stageStatusOf(stage); }
 function stageOpen(){ return scoreMode?.ready&&!practiceEnded&&stageStatus()==='open'&&submittingStage!==stage&&!submissionStatuses[stage]?.loading; }
 function fmtDL(iso){ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return ""; const p=x=>String(x).padStart(2,"0"); return d.getFullYear()+"/"+p(d.getMonth()+1)+"/"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes()); }
@@ -294,11 +307,13 @@ function stageNotice(){
     : s==='open' ? (scoreMode?.runId?'模擬評分開放中':'評分開放中'+(dl?('（截止時間 '+dl+'）'):''))
     : s==='notstarted' ? ('評分尚未開始'+(st?('（開始時間 '+st+'）'):'')+'，僅供檢視')
     : s==='closed' ? ('評分已截止'+(dl?('（截止時間 '+dl+'）'):'')+'，僅供檢視')
+    : s==='unconfigured' ? '系辦尚未確認正式評分名單，僅供檢視'
+    : s==='unassigned' ? '此帳號未列入本階段正式委員名單，僅供檢視'
     : '評分尚未開放，僅供檢視';
   const cls = s==='open'||s==='submitted'?'sb-open':s==='closed'?'sb-closed':'sb-notyet';
   return '<div class="statusbar '+cls+'">'+esc(label)+'</div>';
 }
-function updateChips(){ const map={open:['開放中','open'],notyet:['未開放','notyet'],notstarted:['未開始','notyet'],closed:['已截止','closed'],submitted:['已送出','open']}; [1,2].forEach(st=>{ const c=$("#chip"+st); if(!c)return; const [t,cls]=map[stageStatusOf(st)]; c.textContent=t; c.className='tchip '+cls; }); }
+function updateChips(){ const map={open:['開放中','open'],notstarted:['未開始','notyet'],closed:['已截止','closed'],submitted:['已送出','open']}; [1,2].forEach(st=>{ const c=$("#chip"+st); if(!c)return; const [t,cls]=map[stageStatusOf(st)]||['未開放','notyet']; c.textContent=t; c.className='tchip '+cls; }); }
 
 auth.onAuthStateChanged(async user=>{
   stopLiveListeners.forEach(stop=>stop());
@@ -370,7 +385,8 @@ function applyScoringState(){
   const open=stageOpen();
   $("#notice").innerHTML = stageNotice();
   document.querySelectorAll("#listHost .grow input, #listHost [data-act=save]").forEach(el=>{
-    el.disabled=!open||(el.matches("button")&&savingScores.has(activeSaveKey(stage,el.closest(".grow").dataset.id)));
+    const gid=el.closest(".grow").dataset.id;
+    el.disabled=!open||(el.matches("button")?!canSaveRow(stage,gid):legacyScoreLocked(stage,gid));
   });
   updateSubmitControls();
 }
@@ -651,6 +667,11 @@ async function loadData(){
 }
 function groupsForStage(st=stage,data=finalists){
   const cur=allGroups.filter(g=>(g.cohort==="next"?"next":"current")==="current");
+  const plan=!scoreMode?.runId&&submissionStatuses[st]?.plan;
+  if(plan){
+    const included=cur.filter(g=>plan.groupIds.includes(g.id));
+    return st===1?included:orderFinalistsByAgenda(included,agendaRows);
+  }
   if(st===1) return cur;
   if(!data.published&&!scoreMode?.runId) return [];
   const eligible=resolveCommitteeFinalists(cur,data.groups||[]);
@@ -683,27 +704,55 @@ function watchSubmissions(){
     const previous=submissionStatuses[st];
     if(previous?.round===round&&previous.runId===runId)continue;
     submissionListeners[st]?.();
-    const state={round,runId,loading:true,available:false,submitted:false};
+    const state={round,runId,loading:true,available:false,submitted:false,receipt:null,plan:null};
     submissionStatuses[st]=state;
     if(st===stage)$("#scoreSubmitMsg").textContent="";
-    submissionListeners[st]=submissionRef(st,round,MY_UID,runId).onSnapshot({includeMetadataChanges:true},snapshot=>{
+    const update=()=>{
+      state.submitted=runId?!!state.receipt:!!(state.plan&&state.receipt?.planId===state.plan.id);
+      if(state.submitted)scoreDrafts[st]={};
+      reRenderD();
+    };
+    const stopReceipt=submissionRef(st,round,MY_UID,runId).onSnapshot({includeMetadataChanges:true},snapshot=>{
       if(submissionStatuses[st]!==state)return;
       state.loading=snapshot.metadata.fromCache&&!snapshot.exists;
       state.available=!snapshot.metadata.fromCache;
-      state.submitted=snapshot.exists;
-      if(state.submitted)scoreDrafts[st]={};
-      reRenderD();
+      state.receipt=snapshot.data()||null;
+      update();
     },()=>{
       if(submissionStatuses[st]!==state)return;
       state.loading=false;
       state.available=false;
       reRenderD();
     });
+    const stopPlan=runId?null:db.doc(committeePlanPath(round,st)).onSnapshot({includeMetadataChanges:true},snapshot=>{
+      if(submissionStatuses[st]!==state||snapshot.metadata.fromCache)return;
+      state.plan=snapshot.data()||null;
+      update();
+    },()=>{
+      if(submissionStatuses[st]!==state)return;
+      state.plan=null;
+      update();
+    });
+    submissionListeners[st]=()=>{stopReceipt();stopPlan?.();};
   }
 }
 
 function scoreValue(st,gid){
+  const state=submissionStatuses[st];
+  const verified=state?.submitted&&state.receipt?.scores?.find(row=>row.gid===gid);
+  if(verified)return verified.score;
   return Object.hasOwn(scoreDrafts[st],gid)?scoreDrafts[st][gid]:(myScores[st+"__"+gid]??"");
+}
+
+function legacyScoreLocked(st,gid){
+  const state=submissionStatuses[st];
+  return !!(state?.receipt&&!state.runId&&!state.submitted&&validScore(myScores[st+"__"+gid]??""));
+}
+
+function canSaveRow(st,gid){
+  const state=submissionStatuses[st];
+  return !savingScores.has(activeSaveKey(st,gid))
+    && !(state?.receipt&&!state.runId);
 }
 
 function validScore(value){
@@ -712,7 +761,8 @@ function validScore(value){
 }
 
 function allScoresFilled(st,list){
-  return list.length>0&&(st===1||list.length===(finalists.groups||[]).length)&&
+  const count=scoreMode?.runId?(st===1?list.length:(finalists.groups||[]).length):submissionStatuses[st]?.plan?.groupIds.length;
+  return list.length>0&&list.length===count&&
     list.every(g=>validScore(scoreValue(st,g.id)));
 }
 
@@ -729,8 +779,11 @@ function updateSubmitControls(list=groupsForStage()){
     :submittingStage===stage?"送出中…"
     :state?.loading?"確認送出狀態中…"
     :!state?.available?"暫時無法確認送出狀態。請重新整理，或聯絡系辦確認 Firestore 規則。"
-    :stage===2&&list.length!==(finalists.groups||[]).length?"入選名單有未對應或重複的組別，請聯絡系辦。"
+    :!state.runId&&!state.plan?"系辦確認正式評分名單後即可送出。"
+    :!state.runId&&state.plan.groupIds.length!==list.length?"正式名單有組別未能載入，請聯絡系辦。"
+    :state.runId&&stage===2&&list.length!==(finalists.groups||[]).length?"入選名單有未對應或重複的組別，請聯絡系辦。"
     :!list.length?"目前沒有可送出的成績。"
+    :state.receipt&&!state.runId?"舊送出紀錄尚未齊備。補齊缺分後按「全部送出」，已保存的分數會保留。"
     :"已填 "+filled+"／"+list.length+" 組。全部送出後，成績會鎖定。";
   $("#scoreSubmitHint").textContent=hint;
 }
@@ -754,7 +807,7 @@ $("#submitScores").onclick=async()=>{
   submittingStage=st;
   applyScoringState();
   try{
-    const receipt=await db.runTransaction(async tx=>{
+    const receipt=state.runId?await db.runTransaction(async tx=>{
       const [current,submission]=await Promise.all([tx.get(db.doc("settings/finalists")),tx.get(lock)]);
       const data=current.data()||{};
       const resolved=groupsForStage(st,data);
@@ -770,7 +823,10 @@ $("#submitScores").onclick=async()=>{
       }
       tx.set(lock,{submittedAt:firebase.firestore.FieldValue.serverTimestamp()});
       return true;
-    });
+    }):!(await committeeFormalCall("submitCommitteeScores",{
+      stage:st,round:state.round,planId:state.plan.id,
+      scores:[...scores].map(([gid,score])=>({gid,score}))
+    })).data.alreadySubmitted;
     if(submissionStatuses[st]!==state)return;
     if(receipt){
       for(const [gid,value] of scores)myScores[st+"__"+gid]=value;
@@ -783,7 +839,11 @@ $("#submitScores").onclick=async()=>{
     }
   }catch(error){
     if(submissionStatuses[st]!==state||stage!==st)return;
-    msg.textContent="送出失敗："+(error.code==="permission-denied"?"請重新整理確認評分開放時間與送出狀態。":error.message||error.code);
+    const missing=error.details?.missing;
+    msg.textContent="送出失敗："+(missing?.length?"下列組別缺分："+missing.map(gid=>{
+      const group=list.find(item=>item.id===gid);
+      return group?stageGroupLabel(group):gid;
+    }).join("、"):error.code==="permission-denied"?"請重新整理確認評分開放時間與送出狀態。":error.message||error.code);
     msg.className="msg err";
   }finally{
     submittingStage=0;
@@ -814,8 +874,8 @@ function render(){
     return '<div class="grow'+(activePreview?.gid===g.id?' active-review':'')+'" data-score-stage="'+stage+'" data-id="'+esc(g.id)+'">'+
       '<span class="gno mono">'+esc(stageGroupLabel(g))+'</span>'+
       '<span class="gtitle">'+esc(g.topic||"（未填題目）")+'</span>'+
-      '<span class="gscore"><input type="text" inputmode="numeric" data-score-value aria-label="分數（0–100）" value="'+esc(v)+'" placeholder="0–100 整數" '+(open?"":"disabled")+'><span class="unit">分</span></span>'+
-      '<button class="btn btn-primary btn-sm" data-act="save" '+(open&&!savingScores.has(activeSaveKey(stage,g.id))?"":"disabled")+'>儲存</button>'+
+      '<span class="gscore"><input type="text" inputmode="numeric" data-score-value aria-label="分數（0–100）" value="'+esc(v)+'" placeholder="0–100 整數" '+(open&&!legacyScoreLocked(stage,g.id)?"":"disabled")+'><span class="unit">分</span></span>'+
+      '<button class="btn btn-primary btn-sm" data-act="save" '+(open&&canSaveRow(stage,g.id)?"":"disabled")+'>儲存</button>'+
       '<span class="rmsg msg" data-msg role="status"></span>'+
       '<div class="gfiles">'+filesWidget(g,rk)+'</div>'+
     '</div>';
@@ -1002,6 +1062,7 @@ $("#listHost").addEventListener("click",async e=>{
   const b=e.target.closest("[data-act=save]"); if(!b)return;
   if(!stageOpen()) return;
   const row=b.closest(".grow"); const gid=row.dataset.id; const savedStage=Number(row.dataset.scoreStage); const msg=$("[data-msg]",row);
+  if(!canSaveRow(savedStage,gid))return;
   const raw=$("input",row).value.trim();
   if(raw===""){ msg.textContent="請輸入分數。"; msg.className="rmsg msg err"; return; }
   const n=Number(raw);
@@ -1024,7 +1085,7 @@ $("#listHost").addEventListener("click",async e=>{
     b.disabled=scoreMode!==mode||stageStatusOf(savedStage)!=="open";
     if(stage===savedStage){
       const currentRow=[...document.querySelectorAll("#listHost .grow")].find(r=>r.dataset.id===gid);
-      if(currentRow)currentRow.querySelector('[data-act="save"]').disabled=!stageOpen();
+      if(currentRow)currentRow.querySelector('[data-act="save"]').disabled=!stageOpen()||!canSaveRow(savedStage,gid);
     }
     updateSubmitControls();
   }

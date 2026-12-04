@@ -697,7 +697,10 @@ table.stab .na{color:#b9c2c8}
     </nav>
     <div id="officialScores">
     <section class="panel">
-      <div class="panel-head"><h2>校外委員評分進度</h2></div>
+      <div class="panel-head"><h2>正式委員名單與評分進度</h2></div>
+      <p class="hint">請勾選每個階段的正式委員並確認名單。系統會以當時的應屆組別或已發布入選組別作為應評名單。第一筆正式成績確認後，該階段名單即鎖定。</p>
+      <div class="grid2" id="formalRoster"></div>
+      <p class="msg" id="formalRosterMsg" role="status"></p>
       <div id="cmtProgress"></div>
     </section>
 
@@ -833,6 +836,7 @@ table.stab .na{color:#b9c2c8}
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
 <script src="committee-simulation.js?v=all-committee"></script>
+<script src="committee-formal.js"></script>
 <script src="committee-awards.js?v=saved-list"></script>
 
 <script>
@@ -1115,6 +1119,7 @@ async function loadAll(){
   await loadLeaders();
   await loadCommitteeDocs();
   startPracticeControl();
+  startFormalPlans();
 
   loadStorageUsage();
   startStorageBanner();
@@ -2237,6 +2242,7 @@ async function loadAccounts(){
   renderAccList("teacherAccList",all.filter(u=>u.role==="teacher"));
   renderAccList("committeeAccList",all.filter(u=>u.role==="committee"));
   renderCommitteeDocs();
+  renderFormalRoster();
   renderPracticeTables();
 }
 
@@ -4023,8 +4029,125 @@ function committeeCols(){
 function renderCommitteeTables(){
   renderCommitteeTable(1,"cs1Host");
   renderCommitteeTable(2,"cs2Host");
-  renderCmtProgress("cmtProgress",CSCORES);
+  renderFormalProgress();
   renderPracticeTables();
+}
+
+let formalRound=null;
+let formalPlans={};
+let formalSelections={};
+let formalBusy=false;
+let stopFormalRound=null;
+let stopFormalStages=[];
+
+function stopFormalPlans(){
+  stopFormalRound?.();
+  stopFormalRound=null;
+  stopFormalStages.forEach(stop=>stop());
+  stopFormalStages=[];
+  formalRound=null;
+  formalPlans={};
+  formalSelections={};
+}
+
+function startFormalPlans(){
+  stopFormalPlans();
+  stopFormalRound=db.doc("settings/finalists").onSnapshot({includeMetadataChanges:true},snapshot=>{
+    if(snapshot.metadata.fromCache)return;
+    const round=awardRoundId(snapshot);
+    if(formalRound===round)return;
+    stopFormalStages.forEach(stop=>stop());
+    formalRound=round;
+    formalPlans={};
+    formalSelections={};
+    renderFormalRoster();
+    renderFormalProgress();
+    updateAwardActions();
+    stopFormalStages=[1,2].map(stage=>db.doc(committeePlanPath(round,stage)).onSnapshot({includeMetadataChanges:true},doc=>{
+      if(doc.metadata.fromCache||round!==formalRound)return;
+      const plan=doc.data()||null;
+      if(formalPlans[stage]?.id!==plan?.id)delete formalSelections[stage];
+      formalPlans[stage]=plan;
+      renderFormalRoster();
+      renderFormalProgress();
+      updateAwardActions();
+    },()=>flash("formalRosterMsg","無法讀取正式評分名單，請確認已發布新版 Firestore 規則。",false)));
+  },()=>flash("formalRosterMsg","無法讀取本屆設定，請重新整理。",false));
+}
+
+function renderFormalRoster(){
+  $("#formalRoster").innerHTML=[1,2].map(stage=>{
+    const plan=formalPlans[stage];
+    const selected=formalSelections[stage]||plan?.reviewerUids||[];
+    const locked=!!plan?.verifiedUids.length;
+    const disabled=formalBusy||formalPlans[stage]===undefined||locked;
+    return '<form class="setgrp" data-formal-stage="'+stage+'"><div class="setlabel">'+
+      (stage===1?"第一階段書面":"第二階段口頭")+'</div><div class="hint">'+
+      (plan?plan.groupIds.length+" 組 · "+plan.reviewerUids.length+" 位委員"+(locked?" · 名單已鎖定":" · 名單已確認"):"尚未確認名單")+'</div>'+
+      '<div>'+COMMITTEE.map(c=>'<label class="chk"><input type="checkbox" value="'+esc(c.uid)+'" '+
+        (selected.includes(c.uid)?"checked ":"")+(disabled?"disabled":"")+'> '+esc(c.name)+'</label>').join("<br>")+
+      '</div><button class="btn btn-sm btn-primary" type="submit" '+(disabled||!COMMITTEE.length?"disabled":"")+'>確認正式名單</button></form>';
+  }).join("");
+}
+
+$("#formalRoster").addEventListener("change",e=>{
+  const form=e.target.closest("[data-formal-stage]");
+  if(form)formalSelections[form.dataset.formalStage]=$$("input:checked",form).map(input=>input.value);
+});
+
+$("#formalRoster").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const stage=Number(e.target.dataset.formalStage);
+  const round=formalRound;
+  const reviewerUids=$$("input:checked",e.target).map(input=>input.value);
+  if(formalBusy||!round)return;
+  if(!reviewerUids.length){flash("formalRosterMsg","請至少勾選一位正式委員。",false);return;}
+  formalBusy=true;
+  renderFormalRoster();
+  try{
+    const {data}=await committeeFormalCall("configureCommitteeStage",{stage,round,reviewerUids});
+    flash("formalRosterMsg","已確認第 "+stage+" 階段的 "+data.groupCount+" 組及 "+data.reviewerCount+" 位委員。");
+  }catch(error){
+    flash("formalRosterMsg","確認失敗："+(error.message||error.code),false);
+  }finally{
+    formalBusy=false;
+    renderFormalRoster();
+  }
+});
+
+function renderFormalProgress(){
+  const rows=[1,2].flatMap(stage=>{
+    const plan=formalPlans[stage];
+    if(!plan)return [];
+    return plan.reviewerUids.map(uid=>{
+      const verified=plan.verifiedUids.includes(uid);
+      const scored=new Set(CSCORES.filter(score=>score.stage===stage&&score.committeeUid===uid&&
+        Number.isInteger(score.score)&&score.score>=0&&score.score<=100).map(score=>score.gid));
+      const missing=verified?[]:plan.groupIds.filter(gid=>!scored.has(gid));
+      return '<tr><td>第 '+stage+' 階段</td><td>'+esc(COMMITTEE.find(c=>c.uid===uid)?.name||"已停用帳號")+
+        '</td><td>'+esc(verified?"已送出並確認":"待送出 · "+(plan.groupIds.length-missing.length)+"／"+plan.groupIds.length)+
+        '</td><td>'+esc(missing.map(gid=>GROUPMAP[gid]?.groupNo||"未編號").join("、")||"—")+'</td></tr>';
+    });
+  });
+  $("#cmtProgress").innerHTML=rows.length?'<div class="scoretable"><table class="stab">'+
+    '<thead><tr><th>階段</th><th>委員</th><th>正式進度</th><th>缺分組別</th></tr></thead><tbody>'+rows.join("")+'</tbody></table></div>'
+    :'<p class="empty-note">確認正式名單後顯示各委員進度。</p>';
+}
+
+async function readVerifiedCommitteeScores(stage,round){
+  const plan=(await db.doc(committeePlanPath(round,stage)).get({source:"server"})).data();
+  if(!committeePlanComplete(plan))throw new Error("本階段正式委員的成績尚未全部送出。");
+  const members="committeeStage"+stage+"Submissions/"+round+"/members/";
+  const receipts=await Promise.all(plan.reviewerUids.map(uid=>db.doc(members+uid).get({source:"server"})));
+  const scores=receipts.flatMap(doc=>{
+    const receipt=doc.data();
+    if(receipt?.planId!==plan.id||receipt.scores?.length!==plan.groupIds.length||
+      !receipt.scores.every((row,index)=>row.gid===plan.groupIds[index]&&Number.isInteger(row.score)&&row.score>=0&&row.score<=100)){
+      throw new Error("正式成績與已確認名單不符，請系辦核對送出紀錄。");
+    }
+    return receipt.scores.map(row=>({...row,committeeUid:doc.id,stage}));
+  });
+  return {plan,scores};
 }
 
 function renderPracticeTables(){
@@ -4110,29 +4233,38 @@ $("#sdMode").onchange=e=>{
   renderCommitteeTables();
 };
 
-$("#fillFromRank").onclick=()=>{
-  const rows=committeeRowsRaw(1).filter(r=>r._n>0);
+$("#fillFromRank").onclick=async()=>{
+  const button=$("#fillFromRank");
+  const round=formalRound;
+  if(button.disabled||!round)return;
+  button.disabled=true;
+  try{
+    const {plan,scores}=await readVerifiedCommitteeScores(1,round);
+    if(round!==formalRound)throw new Error("競賽屆別已更新，請重新整理。");
+    const groups=currentGroupList().filter(group=>plan.groupIds.includes(group.id));
+    if(groups.length!==plan.groupIds.length)throw new Error("第一階段正式名單有組別未能載入。");
+    const rows=committeeRowsRaw(1,COMMITTEE_SD_MODE,scores,{groups}).filter(row=>row.rank);
 
-  if(!rows.length){
-    flash("finalMsg","第一階段尚無評分可帶入。",false);
-    return;
+    let n=Number.parseInt($("#topN").value,10);
+    if(!n||n<1)n=Math.ceil(rows.length/2);
+
+    state.finalists.groups=rows.slice(0,n).map(r=>({
+      gid:r.gid,
+      no:r.groupNo,
+      title:r.topic,
+      leader:r.leaderName,
+      m1:r.m1name,
+      m2:r.m2name,
+      m3:r.m3name
+    }));
+
+    renderFinalists();
+    flash("finalMsg","已帶入並依組別編號排序，請確認後儲存名單。");
+  }catch(error){
+    flash("finalMsg","帶入失敗："+(error.message||error.code),false);
+  }finally{
+    button.disabled=false;
   }
-
-  let n=Number.parseInt($("#topN").value,10);
-  if(!n||n<1)n=Math.ceil(rows.length/2);
-
-  state.finalists.groups=rows.slice(0,n).map(r=>({
-    gid:r.gid,
-    no:r.groupNo,
-    title:r.topic,
-    leader:r.leaderName,
-    m1:r.m1name,
-    m2:r.m2name,
-    m3:r.m3name
-  }));
-
-  renderFinalists();
-  flash("finalMsg","已帶入並依組別編號排序，請確認後儲存名單。");
 };
 
 function scoreTable(hostId,columns,rows){
@@ -4373,15 +4505,19 @@ function awardRoundId(snapshot){
 }
 
 function updateAwardActions(){
-  const {busy,record,entries,setupEdited,academicYear,roundId}=awardEditor;
+  const {busy,record,entries,setupEdited,academicYear,roundId,rankingPlanId}=awardEditor;
+  const plan=formalPlans[2];
+  const ready=roundId===formalRound&&committeePlanComplete(plan);
   const changed=entries!==record?.entries||record?.academicYear!==academicYear;
-  $("#saveAwards").disabled=!!busy||!!setupEdited||!changed||!entries?.length;
-  $("#downloadAwards").disabled=!!busy||!record;
-  $("#applyAwardRanking").disabled=!!busy||!roundId;
+  $("#saveAwards").disabled=!!busy||!!setupEdited||!ready||rankingPlanId!==plan?.id||!changed||!entries?.length;
+  $("#downloadAwards").disabled=!!busy||!ready||!record||record.rankingPlanId!==plan?.id;
+  $("#applyAwardRanking").disabled=!!busy||!roundId||!ready;
   $("#retryAwards").disabled=!!busy;
   $("#awardMeritCount").disabled=!!busy;
   $$("#awardFields input").forEach(input=>input.disabled=!!busy);
-  $("#awardListState").textContent=setupEdited?"獎項或組數已變更，請按「帶入正式排名」套用。"
+  $("#awardListState").textContent=roundId&&!ready?"第二階段正式委員的成績全部確認後，才能帶入排名及下載得獎名單。"
+    :record&&record.rankingPlanId!==plan?.id&&entries===record.entries?"請重新帶入已確認的正式排名並儲存，才能下載。"
+    :setupEdited?"獎項或組數已變更，請按「帶入正式排名」套用。"
     :!entries?.length?"設定獎項後，按「帶入正式排名」產生名單。"
     :entries!==record?.entries?"已帶入 "+entries.length+" 組，請確認後儲存。"
     :"已儲存 "+entries.length+" 組。";
@@ -4445,6 +4581,7 @@ async function loadAwardEditor(){
     const maxMerits=finalistCount?Math.max(0,finalistCount-3):Math.max(defaultMeritCount,record?.meritCount||0);
     Object.assign(editing,{
       roundId,record,entries,academicYear:site.data()?.academicYear||"",
+      rankingPlanId:record?.rankingPlanId,
       topCount,maxMerits,meritCount:Math.min(record?.meritCount??defaultMeritCount,maxMerits),
       awards:entries.map(row=>row.award),setupEdited:false,loadFailed:false
     });
@@ -4498,17 +4635,18 @@ $("#awardSetup").addEventListener("submit",async e=>{
   updateAwardActions();
   flash("awardMsg","讀取正式第二階段排名…");
   try{
-    const [finalists,groups,scores]=await Promise.all([
+    const [finalists,groups,{plan,scores}]=await Promise.all([
       db.doc("settings/finalists").get({source:"server"}),
       db.collection("groups").get({source:"server"}),
-      db.collection("committeeScores").where("stage","==",2).get({source:"server"})
+      readVerifiedCommitteeScores(2,editing.roundId)
     ]);
     if(awardEditor!==editing)return;
     if(awardRoundId(finalists)!==editing.roundId)throw new Error("競賽屆別已更新，請重新整理後再帶入。");
-    const ranking=committeeRowsRaw(2,mode,scores.docs.map(d=>d.data()),{
-      groups:groups.docs.map(d=>({id:d.id,...d.data()})).filter(isCurrentCohort)
-        .sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||""))),
-      finalists:finalists.data()?.groups||[]
+    const current=groups.docs.map(d=>({id:d.id,...d.data()})).filter(g=>plan.groupIds.includes(g.id))
+      .sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||"")));
+    if(current.length!==plan.groupIds.length)throw new Error("第二階段正式名單有組別未能載入。");
+    const ranking=committeeRowsRaw(2,mode,scores,{
+      groups:current,finalists:plan.groupIds.map(gid=>({gid}))
     }).filter(row=>row.rank);
     if(ranking.length<total){
       const nextStep=ranking.length>=editing.topCount?"請調整佳作組數，或在成績齊備後再帶入。":"請在成績齊備後再帶入。";
@@ -4520,6 +4658,7 @@ $("#awardSetup").addEventListener("submit",async e=>{
       award:awards[index]
     }));
     awards.forEach((award,index)=>editing.awards[index]=award);
+    editing.rankingPlanId=plan.id;
     editing.setupEdited=false;
     flash("awardMsg","");
   }catch(error){
@@ -4543,12 +4682,15 @@ $("#saveAwards").onclick=async()=>{
     const ref=db.doc("awardLists/"+editing.roundId);
     const version=editing.record?.version||0;
     const record=await db.runTransaction(async tx=>{
-      const [finalists,site,current]=await Promise.all([
-        tx.get(db.doc("settings/finalists")),tx.get(db.doc("settings/site")),tx.get(ref)
+      const [finalists,site,current,official]=await Promise.all([
+        tx.get(db.doc("settings/finalists")),tx.get(db.doc("settings/site")),tx.get(ref),
+        tx.get(db.doc(committeePlanPath(editing.roundId,2)))
       ]);
       if(awardRoundId(finalists)!==editing.roundId)throw new Error("競賽屆別已更新，請重新整理後再編輯。");
       if((current.data()?.version||0)!==version)throw new Error("名單已由其他視窗更新，請重新整理後再編輯。");
-      const data={academicYear:site.data()?.academicYear||"",meritCount:Math.max(0,entries.length-3),entries,version:version+1};
+      const plan=official.data();
+      if(!committeePlanComplete(plan)||editing.rankingPlanId!==plan.id)throw new Error("請重新帶入已確認的正式排名。");
+      const data={academicYear:site.data()?.academicYear||"",meritCount:Math.max(0,entries.length-3),entries,version:version+1,rankingPlanId:plan.id};
       tx.set(ref,{...data,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
       return data;
     });
@@ -4579,13 +4721,16 @@ $("#downloadAwards").onclick=async()=>{
   editing.busy=true;
   updateAwardActions();
   try{
-    const [finalists,current]=await Promise.all([
+    const [finalists,current,official]=await Promise.all([
       db.doc("settings/finalists").get({source:"server"}),
-      db.doc("awardLists/"+editing.roundId).get({source:"server"})
+      db.doc("awardLists/"+editing.roundId).get({source:"server"}),
+      db.doc(committeePlanPath(editing.roundId,2)).get({source:"server"})
     ]);
     if(awardRoundId(finalists)!==editing.roundId||current.data()?.version!==record.version){
       throw new Error("屆別或得獎名單已更新，請重新整理後再下載。");
     }
+    const plan=official.data();
+    if(!committeePlanComplete(plan)||record.rankingPlanId!==plan.id)throw new Error("請重新帶入已確認的正式排名並儲存。");
     const blob=await awardListWorkbook(title,[...record.entries].reverse());
     if(awardEditor!==editing)return;
     const url=URL.createObjectURL(blob);
@@ -4814,6 +4959,7 @@ $("#wipeStorage").onclick=async()=>{
 if(initFirebase()){
   auth.onAuthStateChanged(async user=>{
     stopPracticeControl();
+    stopFormalPlans();
     awardEditor={};
     renderAwardEditor();
     showScoreView("official");

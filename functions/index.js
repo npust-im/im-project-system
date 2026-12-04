@@ -61,3 +61,7 @@ exports.resetCommitteePassword = onCall({
 
   return { updated: true };
 });
+
+const { configureCommitteeStage, submitCommitteeScores } = require("./committee-formal");
+exports.configureCommitteeStage = configureCommitteeStage;
+exports.submitCommitteeScores = submitCommitteeScores;

@@ -148,6 +148,20 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/$(collection)/$(roundId)/members/$(uid));
     }
 
+    function officialCommitteePlan(roundId, stage) {
+      let path = /databases/$(database)/documents/committeeRoundPlans/$(roundId)/stages/$(string(stage));
+      return exists(path) ? get(path).data : {};
+    }
+
+    function officialDraftAllowed(stage, gid) {
+      let plan = officialCommitteePlan(oralRoundId(), stage);
+      let uid = request.auth.uid;
+      return uid in plan.get('reviewerUids', [])
+        && gid in plan.get('groupIds', [])
+        && !(uid in plan.get('verifiedUids', []))
+        && !committeeSubmitted(stage, uid);
+    }
+
     function committeePractice() {
       let path = /databases/$(database)/documents/committeeSimulations/control;
       return exists(path) ? get(path).data : {};
@@ -179,20 +193,8 @@ service cloud.firestore {
         && setup.updatedAt == request.time;
     }
 
-    function stageNumber(collection) {
-      return collection == 'committeeStage1Submissions' ? 1 : 2;
-    }
-
     function committeeSubmissionCollection(collection) {
       return collection in ['committeeStage1Submissions', 'committeeStage2Submissions'];
-    }
-
-    function officialSubmissionOpen(stage) {
-      return notLocked() && cOpen(stage) && cAfterStart(stage) && cBeforeDL(stage)
-        && (stage == 1 || (
-          oralFinalists().get('published', false) == true
-          && oralFinalists().get('groups', []).size() > 0
-        ));
     }
 
     function practiceSubmitted(runId, stage, uid) {
@@ -418,7 +420,7 @@ service cloud.firestore {
           && cOpen(request.resource.data.stage)
           && cAfterStart(request.resource.data.stage)
           && cBeforeDL(request.resource.data.stage)
-          && !committeeSubmitted(request.resource.data.stage, request.auth.uid)
+          && officialDraftAllowed(request.resource.data.stage, request.resource.data.gid)
           && (
             request.resource.data.stage == 1
             || finalistUploadAllowed(request.resource.data.gid)
@@ -432,14 +434,10 @@ service cloud.firestore {
     match /{collection}/{roundId}/members/{uid} {
       allow get: if committeeSubmissionCollection(collection)
         && (isAdmin() || (isCommittee() && request.auth.uid == uid));
+    }
 
-      allow create: if committeeSubmissionCollection(collection) && isCommittee()
-        && request.auth.uid == uid
-        && !committeePractices(uid)
-        && roundId == oralRoundId()
-        && request.resource.data.keys().hasOnly(['submittedAt'])
-        && request.resource.data.submittedAt == request.time
-        && officialSubmissionOpen(stageNumber(collection));
+    match /committeeRoundPlans/{roundId}/stages/{stage} {
+      allow get: if isAdmin() || (isCommittee() && roundId == oralRoundId() && stage in ['1', '2']);
     }
 
     match /committeeSimulations/control {
@@ -526,9 +524,14 @@ service cloud.firestore {
     match /awardLists/{roundId} {
       function validAwardList() {
         let list = request.resource.data;
-        return list.keys().hasOnly(['academicYear', 'meritCount', 'entries', 'version', 'updatedAt'])
+        let plan = officialCommitteePlan(roundId, 2);
+        let reviewers = plan.get('reviewerUids', []);
+        return list.keys().hasOnly(['academicYear', 'meritCount', 'entries', 'version', 'updatedAt', 'rankingPlanId'])
+          && reviewers.size() > 0 && plan.get('verifiedUids', []).hasAll(reviewers)
+          && list.rankingPlanId == plan.id
           && list.academicYear is string
           && list.entries is list && list.entries.size() > 0
+          && list.entries.size() <= plan.groupIds.size()
           && list.meritCount is int
           && list.meritCount == (list.entries.size() > 3 ? list.entries.size() - 3 : 0)
           && list.version is int
