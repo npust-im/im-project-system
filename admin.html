@@ -415,6 +415,7 @@ table.stab .na{color:#b9c2c8}
 
     <section class="panel">
       <div class="panel-head"><h2>口頭發表當天議程</h2></div>
+      <p class="hint">儲存議程後，委員第二階段會依發表小組的排列順序評分。</p>
       <label class="chk"><input type="checkbox" id="agPublished"> 顯示於首頁</label>
       <div class="grid2">
         <div><label for="agTitle">標題</label><input id="agTitle" type="text"></div>
@@ -733,6 +734,7 @@ table.stab .na{color:#b9c2c8}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="firebase-config.js"></script>
 <script src="committee-passbook.js"></script>
+<script src="committee-finalists.js"></script>
 
 <script>
 "use strict";
@@ -1674,7 +1676,7 @@ $("#saveFinal").onclick=async()=>{
       groups:state.finalists.groups,
       intro:state.finalists.intro||"",
       foot:state.finalists.foot||""
-    });
+    },{merge:true});
 
     flash("finalMsg","已儲存。");
     renderCommitteeTables();
@@ -2344,6 +2346,8 @@ function renderCommitteeDocs(){
       (passbook?'<button type="button" class="btn btn-sm cdoc-file">檢視存簿封面</button>':"")+
       '<button type="button" class="btn btn-sm" data-pick-passbook'+(upload?" disabled":"")+'>'+
       (passbook?"取代存簿封面":"上傳存簿封面")+'</button>'+
+      (passbook?'<button type="button" class="btn btn-sm btn-danger" data-delete-passbook'+
+        (upload?" disabled":"")+'>刪除存簿封面</button>':"")+
       '<input type="file" data-upload-passbook accept=".pdf,.jpg,.jpeg,.png" hidden>'+
       '<span class="msg" data-passbook-status role="status">'+esc(upload?.text||"")+'</span></div>'+
       '</div></div>';
@@ -2425,6 +2429,26 @@ committeeDocForm.addEventListener("submit",async e=>{
 });
 
 $("#cdocsHost").addEventListener("click",async e=>{
+  const remove=e.target.closest("[data-delete-passbook]");
+  if(remove){
+    const uid=remove.closest("[data-cdoc-uid]").dataset.cdocUid;
+    const member=COMMITTEE.find(c=>c.uid===uid);
+    const expected=CDOCS[uid]?.passbook;
+    if(!member||!expected||passbookUploads.has(uid))return;
+    if(!confirm("確定刪除「"+member.name+"」的存簿封面？刪除後需重新上傳。"))return;
+    passbookUploads.set(uid,{text:"刪除中…"});
+    renderCommitteeDocs();
+    try{
+      CDOCS[uid]=await deleteCommitteePassbook({db,storage,uid,expected});
+      flash("committeeDocsListMsg","已刪除「"+member.name+"」的存簿封面。");
+    }catch(error){
+      flash("committeeDocsListMsg","刪除失敗："+(error.message||error.code),false);
+    }finally{
+      passbookUploads.delete(uid);
+      renderCommitteeDocs();
+    }
+    return;
+  }
   const pick=e.target.closest("[data-pick-passbook]");
   if(pick){
     $("[data-upload-passbook]",pick.closest("[data-cdoc-uid]")).click();
@@ -2482,7 +2506,7 @@ $("#cdocsHost").addEventListener("change",async e=>{
   };
   const upload={text:"上傳中…"};
   passbookUploads.set(uid,upload);
-  $("[data-pick-passbook]",row()).disabled=true;
+  $$("[data-pick-passbook],[data-delete-passbook]",row()).forEach(button=>{button.disabled=true;});
   setStatus(upload.text);
   try{
     const passbook=await uploadCommitteePassbook({
@@ -2505,7 +2529,7 @@ $("#cdocsHost").addEventListener("change",async e=>{
     setStatus("上傳失敗："+message,"err");
   }finally{
     passbookUploads.delete(uid);
-    if(row())$("[data-pick-passbook]",row()).disabled=false;
+    if(row())$$("[data-pick-passbook],[data-delete-passbook]",row()).forEach(button=>{button.disabled=false;});
   }
 });
 
@@ -3621,12 +3645,11 @@ function startGradesListener(){
 }
 
 function committeeCompute(stage,usePop){
-  const finalists=(state.finalists.groups||[]).map(g=>g.no);
-
   let groups=currentGroupList();
 
   if(stage===2){
-    groups=groups.filter(g=>g.groupNo&&finalists.includes(g.groupNo));
+    const finalists=new Set(orderedCommitteeFinalists(groups,state.finalists.groups||[]).map(g=>g.id));
+    groups=groups.filter(g=>finalists.has(g.id));
   }
 
   const gidRaw={};
@@ -3814,11 +3837,10 @@ function renderCmtProgress(){
     return;
   }
 
-  const finalists=(state.finalists.groups||[]).map(g=>g.no);
   const current=currentGroupList();
   const stage1Ids=new Set(current.map(g=>g.id));
   const stage2Ids=new Set(
-    current.filter(g=>g.groupNo&&finalists.includes(g.groupNo))
+    orderedCommitteeFinalists(current,state.finalists.groups||[])
       .map(g=>g.id)
   );
 
@@ -4189,6 +4211,7 @@ $("#resetYear").onclick=async()=>{
   msg.textContent="處理中…";
 
   try{
+    await db.doc("settings/finalists").set({published:false},{merge:true});
     const [students,groups,grades,scores,files]=await Promise.all([
       db.collection("users").where("role","==","student").get(),
       db.collection("groups").get(),
@@ -4235,7 +4258,8 @@ $("#resetYear").onclick=async()=>{
 
     await db.doc("settings/finalists").set({
       published:false,
-      groups:[]
+      groups:[],
+      oralRoundId:crypto.randomUUID()
     },{merge:true});
 
     await db.doc("settings/registration").set({
@@ -4418,7 +4442,7 @@ if("serviceWorker" in navigator){
 
   document.addEventListener("click",function(e){
     var b=e.target.closest("button.btn");
-    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,[data-edit-committee-doc],[data-pick-passbook],#committeeAccList [data-act=reset-pw]"))return;
+    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
 
     lastBtn=b;
     b.classList.add("btn-loading");

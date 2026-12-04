@@ -1,0 +1,398 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function myRole() {
+      return get(
+        /databases/$(database)/documents/users/$(request.auth.uid)
+      ).data.role;
+    }
+
+    function isAdmin() {
+      return signedIn() && myRole() == 'admin';
+    }
+
+    function isTeacher() {
+      return signedIn() && myRole() == 'teacher';
+    }
+
+    function isCommittee() {
+      return signedIn() && myRole() == 'committee';
+    }
+
+    function isStudent() {
+      return signedIn() && myRole() == 'student';
+    }
+
+    function advisorOf(gid) {
+      return get(
+        /databases/$(database)/documents/groups/$(gid)
+      ).data.advisorUid;
+    }
+
+    // 新組別屆別依系辦設定決定。
+    function regNextCohort() {
+      return exists(
+        /databases/$(database)/documents/settings/registration
+      ) && get(
+        /databases/$(database)/documents/settings/registration
+      ).data.get('nextCohort', false) == true;
+    }
+
+    function expectedCohort() {
+      return regNextCohort() ? 'next' : 'current';
+    }
+
+    // 評分設定。
+    function scExists() {
+      return exists(
+        /databases/$(database)/documents/settings/scoring
+      );
+    }
+
+    function scGet(field, dflt) {
+      return scExists()
+        ? get(
+            /databases/$(database)/documents/settings/scoring
+          ).data.get(field, dflt)
+        : dflt;
+    }
+
+    function notLocked() {
+      return scGet('locked', false) != true;
+    }
+
+    function cOpen(st) {
+      return st == 1
+        ? scGet('c1open', true) != false
+        : scGet('c2open', true) != false;
+    }
+
+    function cDeadline(st) {
+      return st == 1
+        ? scGet('c1DeadlineMs', 0)
+        : scGet('c2DeadlineMs', 0);
+    }
+
+    function cBeforeDL(st) {
+      return cDeadline(st) == 0
+        || request.time.toMillis() < cDeadline(st);
+    }
+
+    function cStart(st) {
+      return st == 1
+        ? scGet('c1StartMs', 0)
+        : scGet('c2StartMs', 0);
+    }
+
+    function cAfterStart(st) {
+      return cStart(st) == 0
+        || request.time.toMillis() >= cStart(st);
+    }
+
+    function oralFinalists() {
+      return get(/databases/$(database)/documents/settings/finalists).data;
+    }
+
+    function oralRoundId() {
+      return oralFinalists().get('oralRoundId', 'current');
+    }
+
+    function oralSubmitted(uid) {
+      let roundId = oralRoundId();
+      return exists(
+        /databases/$(database)/documents/committeeStage2Submissions/$(roundId)/members/$(uid)
+      );
+    }
+
+    // 上傳設定。
+    function upGet(field, dflt) {
+      return exists(
+        /databases/$(database)/documents/settings/uploads
+      )
+        ? get(
+            /databases/$(database)/documents/settings/uploads
+          ).data.get(field, dflt)
+        : dflt;
+    }
+
+    function rOpen(rk) {
+      return rk == 'r1'
+        ? upGet('round1Open', false) == true
+        : rk == 'r2'
+        ? upGet('round2Open', false) == true
+        : rk == 'r3'
+        ? upGet('round3Open', false) == true
+        : false;
+    }
+
+    function rMs(rk) {
+      return rk == 'r1'
+        ? upGet('round1DeadlineMs', 0)
+        : rk == 'r2'
+        ? upGet('round2DeadlineMs', 0)
+        : rk == 'r3'
+        ? upGet('round3DeadlineMs', 0)
+        : 0;
+    }
+
+    function rBefore(rk) {
+      return rMs(rk) == 0
+        || request.time.toMillis() < rMs(rk);
+    }
+
+    function rStartMs(rk) {
+      return rk == 'r1'
+        ? upGet('round1StartMs', 0)
+        : rk == 'r2'
+        ? upGet('round2StartMs', 0)
+        : rk == 'r3'
+        ? upGet('round3StartMs', 0)
+        : 0;
+    }
+
+    function rAfterStart(rk) {
+      return rStartMs(rk) == 0
+        || request.time.toMillis() >= rStartMs(rk);
+    }
+
+    function rWritable(rk) {
+      return rOpen(rk)
+        && rAfterStart(rk)
+        && rBefore(rk);
+    }
+
+    function gfKeysOk(keys) {
+      return keys.hasOnly(['r1', 'r2', 'r3'])
+        && (!keys.hasAny(['r1']) || rWritable('r1'))
+        && (!keys.hasAny(['r2']) || rWritable('r2'))
+        && (!keys.hasAny(['r3']) || rWritable('r3'));
+    }
+
+    // 帳號資料。
+    match /users/{uid} {
+      allow read: if signedIn()
+        && (request.auth.uid == uid || isAdmin());
+
+      allow create: if isAdmin()
+        || (
+          signedIn()
+          && request.auth.uid == uid
+          && request.resource.data.role == 'student'
+        );
+
+      allow update, delete: if isAdmin();
+    }
+
+    // 分組資料。
+    match /groups/{gid} {
+      allow read: if isAdmin()
+        || isTeacher()
+        || isCommittee()
+        || (
+          isStudent()
+          && request.auth.uid == gid
+        );
+
+      allow create: if isAdmin()
+        || (
+          isStudent()
+          && request.auth.uid == gid
+          && request.resource.data.keys().hasOnly([
+            'leaderUid',
+            'leaderSid',
+            'leaderName',
+            'members',
+            'cohort',
+            'createdAt'
+          ])
+          && request.resource.data.get(
+            'cohort', 'current'
+          ) == expectedCohort()
+        );
+
+      // 學生僅可修改自己應屆組別的 topic。
+      // 必須第一階段開放、已開始、未截止、未結算鎖定。
+      // 名單、組別編號、指導老師等其他欄位不可一起修改。
+      allow update: if isAdmin()
+        || (
+          isStudent()
+          && request.auth.uid == gid
+          && notLocked()
+          && resource.data.get('cohort', 'current') == 'current'
+          && rWritable('r1')
+          && request.resource.data.diff(
+            resource.data
+          ).affectedKeys().hasOnly(['topic'])
+          && request.resource.data.keys().hasAll(['topic'])
+          && request.resource.data.topic is string
+          && request.resource.data.topic.matches('.*\\S.*')
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // 各組上傳檔案紀錄。
+    match /groupFiles/{gid} {
+      allow read: if isAdmin()
+        || isTeacher()
+        || isCommittee()
+        || (
+          isStudent()
+          && request.auth.uid == gid
+        );
+
+      allow create: if isAdmin()
+        || (
+          isStudent()
+          && request.auth.uid == gid
+          && notLocked()
+          && gfKeysOk(request.resource.data.keys())
+        );
+
+      allow update: if isAdmin()
+        || (
+          isStudent()
+          && request.auth.uid == gid
+          && notLocked()
+          && gfKeysOk(
+            request.resource.data.diff(
+              resource.data
+            ).affectedKeys()
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // 指導教授成績。
+    match /grades/{gid} {
+      allow read: if isAdmin()
+        || (
+          isTeacher()
+          && advisorOf(gid) == request.auth.uid
+        );
+
+      allow write: if isAdmin()
+        || (
+          isTeacher()
+          && advisorOf(gid) == request.auth.uid
+          && notLocked()
+        );
+    }
+
+    // 校外委員評分。
+    match /committeeScores/{id} {
+      allow read: if isAdmin()
+        || (
+          isCommittee()
+          && resource.data.committeeUid == request.auth.uid
+        );
+
+      allow create, update: if isAdmin()
+        || (
+          isCommittee()
+          && request.resource.data.committeeUid == request.auth.uid
+          && request.resource.data.gid is string
+          && request.resource.data.stage in [1, 2]
+          && request.resource.data.score is number
+          && request.resource.data.score >= 0
+          && request.resource.data.score <= 100
+          && id == string(request.resource.data.stage)
+            + '__'
+            + request.resource.data.gid
+            + '__'
+            + request.auth.uid
+          && notLocked()
+          && cOpen(request.resource.data.stage)
+          && cAfterStart(request.resource.data.stage)
+          && cBeforeDL(request.resource.data.stage)
+          && (
+            request.resource.data.stage == 1
+            || (
+              oralFinalists().get('published', false) == true
+              && !oralSubmitted(request.auth.uid)
+            )
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // 第二階段整批送出後建立本屆鎖定紀錄。
+    match /committeeStage2Submissions/{roundId}/members/{uid} {
+      allow get: if isAdmin() || (isCommittee() && request.auth.uid == uid);
+
+      allow create: if isCommittee()
+        && request.auth.uid == uid
+        && roundId == oralRoundId()
+        && oralFinalists().get('published', false) == true
+        && oralFinalists().get('groups', []).size() > 0
+        && request.resource.data.keys().hasOnly(['submittedAt'])
+        && request.resource.data.submittedAt == request.time
+        && notLocked() && cOpen(2) && cAfterStart(2) && cBeforeDL(2);
+    }
+
+    // 委員個人資料。
+    match /committeeDocs/{uid} {
+      allow read: if isAdmin()
+        || (
+          isCommittee()
+          && request.auth.uid == uid
+        );
+
+      allow create, update: if isAdmin()
+        || (
+          isCommittee()
+          && request.auth.uid == uid
+        );
+
+      allow delete: if isAdmin()
+        || (
+          isCommittee()
+          && request.auth.uid == uid
+        );
+    }
+
+    // 公告。
+    match /announcements/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 儲存空間用量。
+    match /settings/storage {
+      allow read: if true;
+
+      allow create, delete: if isAdmin();
+
+      allow update: if isAdmin()
+        || (
+          isStudent()
+          && request.resource.data.diff(
+            resource.data
+          ).affectedKeys().hasOnly(['bytes', 'at'])
+          && request.resource.data.bytes is number
+          && request.resource.data.bytes >= resource.data.bytes
+          && request.resource.data.bytes
+            <= resource.data.bytes + 60 * 1024 * 1024
+        );
+    }
+
+    // 其他設定。
+    match /settings/{doc} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 未明確允許的路徑拒絕存取。
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
