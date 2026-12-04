@@ -55,6 +55,10 @@ a{color:inherit}
 dialog.card{max-width:540px;width:calc(100% - 32px);color:var(--ink);max-height:calc(100dvh - 32px)}
 dialog::backdrop{background:#10222e66}
 dialog h2{margin:0;font-size:19px}
+dialog.award-dialog{max-width:760px}
+.award-field{display:grid;grid-template-columns:minmax(125px,1fr) minmax(0,2fr);gap:10px;align-items:center;margin:8px 0}
+.award-field label{margin:0}
+@media(max-width:540px){.award-field{grid-template-columns:1fr;gap:4px}}
 .sub,.hint{color:var(--muted);font-size:13px}
 label{display:block;font-size:13px;color:var(--muted);margin:12px 0 5px}
 input,select,textarea{max-width:100%;min-width:0}
@@ -600,16 +604,13 @@ table.stab .na{color:#b9c2c8}
 
     <section class="panel">
       <div class="panel-head"><h2>模擬評分</h2></div>
-      <p class="hint">指定委員可用平常的帳號測試兩個階段。這裡只顯示測試分數。</p>
-      <label for="practiceCommittee">測試委員帳號</label>
-      <select id="practiceCommittee" disabled></select>
+      <p class="hint">開啟後，所有校外委員都能用原帳號同步測試。測試結果在「評分 → 模擬評分」。</p>
       <div class="actions">
         <button type="button" class="btn btn-primary" id="startPractice" disabled>開啟模擬評分</button>
         <button type="button" class="btn btn-danger hidden" id="clearPractice">關閉模擬並刪除測試分數</button>
         <span class="msg" id="practiceStatus" role="status">載入中…</span>
       </div>
       <p class="msg" id="practiceActionMsg" role="status"></p>
-      <div id="practiceResults" class="hidden"></div>
     </section>
 
     <section class="panel">
@@ -687,6 +688,11 @@ table.stab .na{color:#b9c2c8}
   </div>
 
   <div class="tabpane" data-pane="score">
+    <nav class="subtabs" id="scoreSubtabs" aria-label="評分子分頁">
+      <button type="button" class="subtab on" data-score-view="official" aria-pressed="true" aria-controls="officialScores">正式評分</button>
+      <button type="button" class="subtab" data-score-view="practice" aria-pressed="false" aria-controls="practiceScoreView">模擬評分</button>
+    </nav>
+    <div id="officialScores">
     <section class="panel">
       <div class="panel-head"><h2>校外委員評分進度</h2></div>
       <div id="cmtProgress"></div>
@@ -733,10 +739,62 @@ table.stab .na{color:#b9c2c8}
     <section class="panel">
       <div class="panel-head">
         <h2>校外委員第二階段成績</h2>
-        <button class="btn btn-sm" data-xlsx="c2">下載 Excel</button>
+        <div>
+          <button class="btn btn-sm" data-xlsx="c2">下載 Excel</button>
+          <button type="button" class="btn btn-sm btn-primary" id="openAwards">匯出得獎名單</button>
+        </div>
       </div>
       <div id="cs2Host"></div>
+      <dialog class="card award-dialog" id="awardDialog" aria-labelledby="awardDialogTitle">
+        <form id="awardForm">
+          <h2 id="awardDialogTitle">匯出得獎名單</h2>
+          <p id="awardTitlePreview" class="hint"></p>
+          <div id="awardFields"></div>
+          <div class="actions">
+            <button class="btn btn-primary" type="submit">下載得獎名單 Excel</button>
+            <button type="button" class="btn" id="cancelAwards">取消</button>
+          </div>
+          <p class="msg" id="awardMsg" role="status"></p>
+        </form>
+      </dialog>
     </section>
+    </div>
+    <div id="practiceScoreView" class="hidden">
+      <section class="panel">
+        <div class="panel-head"><h2>校外委員模擬評分</h2></div>
+        <p id="practiceScoreState" class="hint">尚未開啟模擬評分。</p>
+      </section>
+      <div id="practiceScoreTables" class="hidden">
+        <section class="panel">
+          <div class="panel-head"><h2>校外委員評分進度</h2></div>
+          <div id="practiceProgress"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>校外委員模擬成績常態化</h2>
+            <select id="practiceSdMode" aria-label="模擬成績標準差" style="max-width:220px">
+              <option value="sample">樣本 STDEV（n−1）</option>
+              <option value="pop">母體 STDEVP（n）</option>
+            </select>
+          </div>
+          <p class="hint">常態化＝75＋5×（原始分數−委員平均）÷委員標準差。</p>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>校外委員第一階段模擬成績</h2>
+            <button class="btn btn-sm" data-xlsx="p1">下載 Excel</button>
+          </div>
+          <div id="practiceCs1Host"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>校外委員第二階段模擬成績</h2>
+            <button class="btn btn-sm" data-xlsx="p2">下載 Excel</button>
+          </div>
+          <div id="practiceCs2Host"></div>
+        </section>
+      </div>
+    </div>
   </div>
 </main>
 
@@ -750,7 +808,8 @@ table.stab .na{color:#b9c2c8}
 <script src="firebase-config.js"></script>
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
-<script src="committee-simulation.js"></script>
+<script src="committee-simulation.js?v=all-committee"></script>
+<script src="committee-awards.js"></script>
 
 <script>
 "use strict";
@@ -835,6 +894,8 @@ let FILES_GROUPS=[];
 let FILES_MAP={};
 let curFR="r1";
 let COMMITTEE_SD_MODE="sample";
+let PRACTICE_SD_MODE="sample";
+let savedAcademicYear="";
 
 const FILE_ROUND_SLOTS={
   r1:[["report","報告"],["slides","簡報"],["extra","補充"]],
@@ -949,7 +1010,8 @@ async function loadAll(){
 
   if(site.exists){
     $("#fSchool").value=site.data().school||"";
-    $("#fYear").value=site.data().academicYear||"";
+    savedAcademicYear=site.data().academicYear||"";
+    $("#fYear").value=savedAcademicYear;
   }
 
   const fd=flow.exists?flow.data():{};
@@ -1118,11 +1180,13 @@ $("#forgotPw").onclick=async e=>{
 };
 
 $("#saveSite").onclick=async()=>{
+  const academicYear=$("#fYear").value.trim();
   try{
     await db.doc("settings/site").set({
       school:$("#fSchool").value.trim(),
-      academicYear:$("#fYear").value.trim()
+      academicYear
     },{merge:true});
+    savedAcademicYear=academicYear;
     flash("siteMsg","已儲存。");
   }catch(e){
     flash("siteMsg","儲存失敗："+(e.code||e.message),false);
@@ -2154,73 +2218,43 @@ async function loadAccounts(){
   renderAccList("teacherAccList",all.filter(u=>u.role==="teacher"));
   renderAccList("committeeAccList",all.filter(u=>u.role==="committee"));
   renderCommitteeDocs();
-  renderPracticeAccounts();
+  renderPracticeTables();
 }
 
 let practiceSettings=null;
 let practiceAvailable=false;
 let practiceBusy=false;
 let practiceControllerStop=null;
-let practiceResultListeners=[];
+let stopPracticeScores=null;
 let practiceScores=[];
-let practiceSubmitted=false;
-
-function renderPracticeAccounts(){
-  const select=$("#practiceCommittee");
-  const selected=practiceSettings?.status==="active"?practiceSettings.committeeUid:select.value;
-  select.innerHTML='<option value="">選擇委員</option>'+COMMITTEE.map(member=>
-    '<option value="'+esc(member.uid)+'">'+esc(member.name+"（"+member.email+"）")+'</option>'
-  ).join("");
-  select.value=selected;
-  renderPracticeControls();
-}
 
 function renderPracticeControls(){
   const active=practiceSettings?.status==="active";
   const cleaning=practiceSettings?.status==="cleaning";
-  const select=$("#practiceCommittee");
-  select.disabled=practiceBusy||!practiceAvailable||active||cleaning;
-  $("#startPractice").disabled=select.disabled||!select.value;
-  $("#startPractice").classList.toggle("hidden",active||cleaning);
+  const start=$("#startPractice");
+  start.disabled=practiceBusy||!practiceAvailable||active||cleaning;
+  start.classList.toggle("hidden",active||cleaning);
   const clear=$("#clearPractice");
   clear.classList.toggle("hidden",!active&&!cleaning);
   clear.disabled=practiceBusy||!practiceAvailable;
   clear.textContent=cleaning?"繼續清除測試分數":"關閉模擬並刪除測試分數";
-  const member=COMMITTEE.find(c=>c.uid===practiceSettings?.committeeUid);
-  $("#practiceStatus").textContent=!practiceAvailable?"請確認已發布新版 Firestore 規則。"
+  const text=!practiceAvailable?"請確認已發布新版 Firestore 規則。"
     :cleaning?"模擬已關閉，等待清除測試資料。"
-    :active?"模擬評分中 · "+(member?.name||"測試委員")
+    :active?(practiceSettings.committeeUid?"原有模擬場次仍在進行。重新開啟後可讓全體委員同步測試。":"全體校外委員模擬評分中。")
     :"模擬評分已關閉。";
-  renderPracticeResults();
-}
-
-function renderPracticeResults(){
-  const host=$("#practiceResults");
-  const visible=practiceSettings?.status==="active"&&practiceAvailable;
-  host.classList.toggle("hidden",!visible);
-  if(!visible){host.replaceChildren();return;}
-
-  const rows=[...practiceScores].sort((a,b)=>a.stage-b.stage||
-    compareGroupNumbers(GROUPMAP[a.gid]?.groupNo,GROUPMAP[b.gid]?.groupNo));
-  host.innerHTML='<p class="hint">第二階段測試狀態 · '+(practiceSubmitted?"已全部送出":"尚未全部送出")+'</p>'+
-    (rows.length?'<div class="scoretable"><table class="stab">'+
-      '<thead><tr><th>階段</th><th>小組</th><th>測試分數</th></tr></thead><tbody>'+
-      rows.map(s=>{
-        const group=GROUPMAP[s.gid];
-        return '<tr><td>'+esc(s.stage)+'</td><td>'+esc(group?.groupNo||"未編號")+
-          ' '+esc(group?.topic||"")+'</td><td>'+esc(s.score)+'</td></tr>';
-      }).join("")+'</tbody></table></div>':'<p class="empty-note">尚無測試分數。</p>');
+  $("#practiceStatus").textContent=text;
+  $("#practiceScoreState").textContent=text;
+  renderPracticeTables();
 }
 
 function stopPracticeControl(){
   practiceControllerStop?.();
   practiceControllerStop=null;
-  practiceResultListeners.forEach(stop=>stop());
-  practiceResultListeners=[];
+  stopPracticeScores?.();
+  stopPracticeScores=null;
   practiceSettings=null;
   practiceAvailable=false;
   practiceScores=[];
-  practiceSubmitted=false;
 }
 
 function startPracticeControl(){
@@ -2232,42 +2266,32 @@ function startPracticeControl(){
     practiceSettings=next;
     practiceAvailable=true;
     if(changed){
-      practiceResultListeners.forEach(stop=>stop());
-      practiceResultListeners=[];
+      stopPracticeScores?.();
+      stopPracticeScores=null;
       practiceScores=[];
-      practiceSubmitted=false;
       if(next?.status==="active"){
-        const run=next.runId;
-        practiceResultListeners=[
-          db.collection(simulationCollectionPath(run,"scores")).onSnapshot(s=>{
-            practiceScores=s.docs.map(d=>d.data());
-            renderPracticeResults();
-          },()=>{}),
-          db.doc(simulationCollectionPath(run,"submissions")+"/"+next.committeeUid).onSnapshot(s=>{
-            practiceSubmitted=s.exists;
-            renderPracticeResults();
-          },()=>{})
-        ];
+        stopPracticeScores=db.collection(simulationCollectionPath(next.runId,"scores")).onSnapshot(s=>{
+          if(practiceSettings?.runId!==next.runId||practiceSettings.status!=="active")return;
+          practiceScores=s.docs.map(d=>d.data());
+          renderPracticeTables();
+        },()=>{});
       }
     }
-    renderPracticeAccounts();
+    renderPracticeControls();
   },()=>{
     stopPracticeControl();
     renderPracticeControls();
   });
 }
 
-$("#practiceCommittee").onchange=renderPracticeControls;
 $("#startPractice").onclick=async()=>{
-  const uid=$("#practiceCommittee").value;
-  const member=COMMITTEE.find(c=>c.uid===uid);
-  if(practiceBusy||!practiceAvailable||!member)return;
-  if(!confirm("確定讓「"+member.name+"」的帳號進入模擬評分？"))return;
+  if(practiceBusy||!practiceAvailable)return;
+  if(!confirm("確定開啟模擬評分？所有校外委員將切換到測試模式。"))return;
   practiceBusy=true;
   renderPracticeControls();
   try{
-    await openCommitteeSimulation(db,uid);
-    flash("practiceActionMsg","模擬評分已開啟。請用指定委員帳號登入測試。");
+    await openCommitteeSimulation(db);
+    flash("practiceActionMsg","已開啟模擬評分。所有委員可用原帳號測試。");
   }catch(error){
     flash("practiceActionMsg","開啟失敗："+(error.message||error.code),false);
   }finally{
@@ -3800,7 +3824,7 @@ function startGradesListener(){
   },err=>console.warn("教授成績監聽失敗",err));
 }
 
-function committeeCompute(stage,usePop){
+function committeeCompute(stage,usePop,scores=CSCORES){
   let groups=currentGroupList();
 
   if(stage===2){
@@ -3811,7 +3835,7 @@ function committeeCompute(stage,usePop){
   const gidRaw={};
   groups.forEach(g=>gidRaw[g.id]={});
 
-  CSCORES.filter(s=>s.stage===stage).forEach(s=>{
+  scores.filter(s=>s.stage===stage).forEach(s=>{
     if(
       gidRaw[s.gid]&&
       typeof s.score==="number"&&
@@ -3849,9 +3873,9 @@ function committeeCompute(stage,usePop){
   return {groups,gidRaw,stat};
 }
 
-function committeeRowsRaw(stage,modeOverride){
+function committeeRowsRaw(stage,modeOverride,scores=CSCORES){
   const usePop=(modeOverride||COMMITTEE_SD_MODE)==="pop";
-  const {groups,gidRaw,stat}=committeeCompute(stage,usePop);
+  const {groups,gidRaw,stat}=committeeCompute(stage,usePop,scores);
   const round=x=>Math.round(x*10000)/10000;
 
   const rows=groups.map(g=>{
@@ -3980,16 +4004,26 @@ function committeeCols(){
 function renderCommitteeTables(){
   renderCommitteeTable(1,"cs1Host");
   renderCommitteeTable(2,"cs2Host");
-  renderCmtProgress();
+  renderCmtProgress("cmtProgress",CSCORES);
+  renderPracticeTables();
 }
 
-function renderCommitteeTable(stage,hostId){
-  scoreTable(hostId,committeeCols(),committeeRowsRaw(stage));
+function renderPracticeTables(){
+  const visible=practiceAvailable&&practiceSettings?.status==="active";
+  $("#practiceScoreTables").classList.toggle("hidden",!visible);
+  if(!visible)return;
+  renderCommitteeTable(1,"practiceCs1Host",PRACTICE_SD_MODE,practiceScores);
+  renderCommitteeTable(2,"practiceCs2Host",PRACTICE_SD_MODE,practiceScores);
+  renderCmtProgress("practiceProgress",practiceScores);
 }
 
-function renderCmtProgress(){
+function renderCommitteeTable(stage,hostId,mode,scores=CSCORES){
+  scoreTable(hostId,committeeCols(),committeeRowsRaw(stage,mode,scores));
+}
+
+function renderCmtProgress(hostId,scores){
   if(!COMMITTEE.length){
-    $("#cmtProgress").innerHTML='<p class="empty-note">尚無委員帳號。</p>';
+    $("#"+hostId).innerHTML='<p class="empty-note">尚無委員帳號。</p>';
     return;
   }
 
@@ -4001,7 +4035,7 @@ function renderCmtProgress(){
   );
 
   const count=(uid,stage,ids)=>new Set(
-    CSCORES.filter(s=>
+    scores.filter(s=>
       s.committeeUid===uid&&
       s.stage===stage&&
       typeof s.score==="number"&&
@@ -4019,7 +4053,7 @@ function renderCmtProgress(){
     return '<span style="color:'+color+'">'+value+"／"+total+'</span>';
   };
 
-  $("#cmtProgress").innerHTML=
+  $("#"+hostId).innerHTML=
     '<div class="scoretable"><table class="stab">'+
     '<thead><tr><th>委員</th><th>第一階段</th><th>第二階段</th></tr></thead>'+
     '<tbody>'+
@@ -4030,6 +4064,24 @@ function renderCmtProgress(){
     ).join("")+
     '</tbody></table></div>';
 }
+
+$("#scoreSubtabs").addEventListener("click",e=>{
+  const chosen=e.target.closest("[data-score-view]");
+  if(!chosen)return;
+  const practice=chosen.dataset.scoreView==="practice";
+  $$("#scoreSubtabs button").forEach(button=>{
+    button.classList.toggle("on",button===chosen);
+    button.setAttribute("aria-pressed",String(button===chosen));
+  });
+  $("#officialScores").classList.toggle("hidden",practice);
+  $("#practiceScoreView").classList.toggle("hidden",!practice);
+  if(practice)renderPracticeTables();
+});
+
+$("#practiceSdMode").onchange=e=>{
+  PRACTICE_SD_MODE=e.target.value;
+  renderPracticeTables();
+};
 
 $("#sdMode").onchange=e=>{
   COMMITTEE_SD_MODE=e.target.value;
@@ -4235,9 +4287,9 @@ function teacherAOA(sem){
   ];
 }
 
-function committeeAOA(stage,mode){
-  const {stat}=committeeCompute(stage,mode==="pop");
-  const rows=committeeRowsRaw(stage,mode);
+function committeeAOA(stage,mode,scores=CSCORES){
+  const {stat}=committeeCompute(stage,mode==="pop",scores);
+  const rows=committeeRowsRaw(stage,mode,scores);
   const head=["組別編號","組長","專題題目"];
 
   COMMITTEE.forEach(c=>{
@@ -4292,6 +4344,59 @@ function xlsxDownload(sheets,filename){
   XLSX.writeFile(wb,filename);
 }
 
+const awardDialog=$("#awardDialog");
+let awardRows=[];
+let awardTitle="";
+$("#openAwards").onclick=()=>{
+  const ranked=committeeRowsRaw(2).filter(row=>row.rank).slice(0,awardAmounts.length);
+  awardRows=ranked.reverse().map(row=>({
+    rank:row.rank,groupNo:row.groupNo,topic:row.topic,advisor:row.advisor,
+    students:[row.leaderName,row.m1name,row.m2name,row.m3name].filter(Boolean).join("、")
+  }));
+  awardTitle=awardListTitle(savedAcademicYear);
+  $("#awardTitlePreview").textContent=awardTitle;
+  $("#awardFields").innerHTML=awardRows.map(row=>
+    '<div class="award-field"><label for="awardRank'+row.rank+'">'+
+    esc("名次 "+row.rank+" · "+(row.groupNo||"未編號組別")+" "+row.topic)+'</label>'+
+    '<input id="awardRank'+row.rank+'" name="awardRank'+row.rank+'" type="text" value="'+
+    esc(awardName(row.rank))+'"></div>'
+  ).join("")||'<p class="empty-note">目前沒有可匯出的正式第二階段成績。</p>';
+  $("#awardMsg").textContent="";
+  $("#awardForm button[type=submit]").disabled=!awardRows.length;
+  awardDialog.showModal();
+};
+
+$("#cancelAwards").onclick=()=>awardDialog.close();
+$("#awardForm").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const button=$("button[type=submit]",e.currentTarget);
+  if(button.disabled||!awardRows.length)return;
+  if(typeof XLSX==="undefined"||typeof JSZip==="undefined"){
+    flash("awardMsg","Excel 套件尚未載入，請重新整理後再試。",false);
+    return;
+  }
+  const fields=new FormData(e.currentTarget);
+  const entries=awardRows.map(row=>({...row,award:String(fields.get("awardRank"+row.rank)??"").trim()}));
+  const title=awardTitle;
+  button.disabled=true;
+  try{
+    const blob=await awardListWorkbook(title,entries);
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement("a");
+    link.href=url;
+    link.download=safeName(title)+".xlsx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),5000);
+    flash("awardMsg","Excel 已匯出。");
+  }catch(error){
+    flash("awardMsg","匯出失敗："+(error.message||error.code),false);
+  }finally{
+    button.disabled=false;
+  }
+});
+
 document.addEventListener("click",e=>{
   const b=e.target.closest("[data-xlsx]");
   if(!b)return;
@@ -4303,13 +4408,16 @@ document.addEventListener("click",e=>{
     const name=sem===1?"第一次成績":"第二次成績";
 
     xlsxDownload([[name,teacherAOA(sem)]],"指導教授_"+name+".xlsx");
-  }else if(which==="c1"||which==="c2"){
-    const stage=which==="c1"?1:2;
+  }else if(["c1","c2","p1","p2"].includes(which)){
+    const practice=which.startsWith("p");
+    if(practice&&practiceSettings?.status!=="active")return;
+    const stage=Number(which[1]);
+    const scores=practice?practiceScores:CSCORES;
 
     xlsxDownload([
-      ["母體(STDEVP)",committeeAOA(stage,"pop")],
-      ["樣本(STDEV)",committeeAOA(stage,"sample")]
-    ],"校外委員_"+(stage===1?"第一階段":"第二階段")+"成績.xlsx");
+      ["母體(STDEVP)",committeeAOA(stage,"pop",scores)],
+      ["樣本(STDEV)",committeeAOA(stage,"sample",scores)]
+    ],"校外委員_"+(practice?"模擬_":"")+(stage===1?"第一階段":"第二階段")+"成績.xlsx");
   }else if(which==="cdocs"){
     const payType={post:"郵局",bank:"銀行"};
 
@@ -4590,7 +4698,7 @@ if("serviceWorker" in navigator){
 
   document.addEventListener("click",function(e){
     var b=e.target.closest("button.btn");
-    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#startPractice,#clearPractice,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
+    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#startPractice,#clearPractice,#openAwards,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
 
     lastBtn=b;
     b.classList.add("btn-loading");

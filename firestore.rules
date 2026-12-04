@@ -96,18 +96,18 @@ service cloud.firestore {
     }
 
     function oralFinalists() {
-      return get(/databases/$(database)/documents/settings/finalists).data;
+      let path = /databases/$(database)/documents/settings/finalists;
+      return exists(path) ? get(path).data : {};
     }
 
     function oralRoundId() {
       return oralFinalists().get('oralRoundId', 'current');
     }
 
-    function oralSubmitted(uid) {
+    function committeeSubmitted(stage, uid) {
       let roundId = oralRoundId();
-      return exists(
-        /databases/$(database)/documents/committeeStage2Submissions/$(roundId)/members/$(uid)
-      );
+      let collection = stage == 1 ? 'committeeStage1Submissions' : 'committeeStage2Submissions';
+      return exists(/databases/$(database)/documents/$(collection)/$(roundId)/members/$(uid));
     }
 
     function committeePractice() {
@@ -118,7 +118,7 @@ service cloud.firestore {
     function committeePractices(uid) {
       let setup = committeePractice();
       return setup.get('status', '') == 'active'
-        && setup.get('committeeUid', '') == uid;
+        && setup.get('committeeUid', '') in ['', uid];
     }
 
     function activePracticeRun(runId, uid) {
@@ -137,13 +137,29 @@ service cloud.firestore {
       return setup.keys().hasOnly(['status', 'runId', 'committeeUid', 'updatedAt'])
         && setup.status in ['active', 'cleaning', 'closed']
         && setup.runId is string && setup.runId.matches('[0-9a-f-]{36}')
-        && setup.committeeUid is string && setup.committeeUid.size() > 0
+        && setup.get('committeeUid', '') is string
         && setup.updatedAt == request.time;
     }
 
-    function selectedPracticeRole() {
-      let uid = request.resource.data.committeeUid;
-      return get(/databases/$(database)/documents/users/$(uid)).data.role == 'committee';
+    function stageNumber(collection) {
+      return collection == 'committeeStage1Submissions' ? 1 : 2;
+    }
+
+    function committeeSubmissionCollection(collection) {
+      return collection in ['committeeStage1Submissions', 'committeeStage2Submissions'];
+    }
+
+    function officialSubmissionOpen(stage) {
+      return notLocked() && cOpen(stage) && cAfterStart(stage) && cBeforeDL(stage)
+        && (stage == 1 || (
+          oralFinalists().get('published', false) == true
+          && oralFinalists().get('groups', []).size() > 0
+        ));
+    }
+
+    function practiceSubmitted(runId, stage, uid) {
+      let collection = stage == 1 ? 'stage1Submissions' : 'submissions';
+      return exists(/databases/$(database)/documents/committeeSimulations/$(runId)/$(collection)/$(uid));
     }
 
     function committeeScoreMatches(id) {
@@ -349,38 +365,36 @@ service cloud.firestore {
           && cOpen(request.resource.data.stage)
           && cAfterStart(request.resource.data.stage)
           && cBeforeDL(request.resource.data.stage)
+          && !committeeSubmitted(request.resource.data.stage, request.auth.uid)
           && (
             request.resource.data.stage == 1
-            || (
-              oralFinalists().get('published', false) == true
-              && !oralSubmitted(request.auth.uid)
-            )
+            || oralFinalists().get('published', false) == true
           )
         );
 
       allow delete: if isAdmin();
     }
 
-    // 第二階段整批送出後建立本屆鎖定紀錄。
-    match /committeeStage2Submissions/{roundId}/members/{uid} {
-      allow get: if isAdmin() || (isCommittee() && request.auth.uid == uid);
+    // 各階段各自建立本屆鎖定紀錄。
+    match /{collection}/{roundId}/members/{uid} {
+      allow get: if committeeSubmissionCollection(collection)
+        && (isAdmin() || (isCommittee() && request.auth.uid == uid));
 
-      allow create: if isCommittee()
+      allow create: if committeeSubmissionCollection(collection) && isCommittee()
         && request.auth.uid == uid
         && !committeePractices(uid)
         && roundId == oralRoundId()
-        && oralFinalists().get('published', false) == true
-        && oralFinalists().get('groups', []).size() > 0
         && request.resource.data.keys().hasOnly(['submittedAt'])
         && request.resource.data.submittedAt == request.time
-        && notLocked() && cOpen(2) && cAfterStart(2) && cBeforeDL(2);
+        && officialSubmissionOpen(stageNumber(collection));
     }
 
     match /committeeSimulations/control {
       allow get: if isAdmin() || isCommittee();
 
       allow create: if isAdmin() && practiceControlValid()
-        && request.resource.data.status == 'active' && selectedPracticeRole();
+        && request.resource.data.status == 'active'
+        && !request.resource.data.keys().hasAny(['committeeUid']);
 
       allow update: if isAdmin() && practiceControlValid()
         && (
@@ -388,10 +402,10 @@ service cloud.firestore {
             resource.data.status == 'closed'
             && request.resource.data.status == 'active'
             && request.resource.data.runId != resource.data.runId
-            && selectedPracticeRole()
+            && !request.resource.data.keys().hasAny(['committeeUid'])
           ) || (
             request.resource.data.runId == resource.data.runId
-            && request.resource.data.committeeUid == resource.data.committeeUid
+            && request.resource.data.get('committeeUid', '') == resource.data.get('committeeUid', '')
             && (
               (resource.data.status == 'active' && request.resource.data.status == 'cleaning')
               || (resource.data.status == 'cleaning' && request.resource.data.status == 'closed')
@@ -410,28 +424,23 @@ service cloud.firestore {
         && activePracticeRun(runId, request.auth.uid)
         && request.resource.data.keys().hasOnly(['gid', 'committeeUid', 'stage', 'score', 'updatedAt'])
         && committeeScoreMatches(id)
-        && (
-          request.resource.data.stage == 1
-          || !exists(
-            /databases/$(database)/documents/committeeSimulations/$(runId)/submissions/$(request.auth.uid)
-          )
-        );
+        && !practiceSubmitted(runId, request.resource.data.stage, request.auth.uid);
 
       allow delete: if practiceCleanup(runId);
     }
 
-    match /committeeSimulations/{runId}/submissions/{uid} {
-      allow read: if isAdmin() || (
+    match /committeeSimulations/{runId}/{collection}/{uid} {
+      allow read: if collection in ['stage1Submissions', 'submissions'] && (isAdmin() || (
         isCommittee() && request.auth.uid == uid && activePracticeRun(runId, uid)
-      );
+      ));
 
-      allow create: if isCommittee()
+      allow create: if collection in ['stage1Submissions', 'submissions'] && isCommittee()
         && request.auth.uid == uid && activePracticeRun(runId, uid)
-        && oralFinalists().get('groups', []).size() > 0
+        && (collection == 'stage1Submissions' || oralFinalists().get('groups', []).size() > 0)
         && request.resource.data.keys().hasOnly(['submittedAt'])
         && request.resource.data.submittedAt == request.time;
 
-      allow delete: if practiceCleanup(runId);
+      allow delete: if collection in ['stage1Submissions', 'submissions'] && practiceCleanup(runId);
     }
 
     // 委員個人資料。

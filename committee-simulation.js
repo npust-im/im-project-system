@@ -6,7 +6,7 @@ function simulationCollectionPath(runId,name){
   return "committeeSimulations/"+runId+"/"+name;
 }
 
-async function openCommitteeSimulation(db,uid){
+async function openCommitteeSimulation(db){
   const ref=db.doc(committeeSimulationPath);
   const runId=crypto.randomUUID();
   await db.runTransaction(async tx=>{
@@ -15,7 +15,7 @@ async function openCommitteeSimulation(db,uid){
       throw new Error("已有模擬評分，請先關閉並完成清除。");
     }
     tx.set(ref,{
-      status:"active",runId,committeeUid:uid,
+      status:"active",runId,
       updatedAt:firebase.firestore.FieldValue.serverTimestamp()
     });
   });
@@ -35,7 +35,7 @@ async function clearCommitteeSimulation(db,expectedRun){
   if(!run)return;
 
   try{
-    for(const name of ["scores","submissions"]){
+    for(const name of ["scores","stage1Submissions","submissions"]){
       const collection=db.collection(simulationCollectionPath(run,name));
       for(;;){
         const page=await collection.limit(200).get({source:"server"});
