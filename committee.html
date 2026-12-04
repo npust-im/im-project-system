@@ -251,7 +251,7 @@ html,body{overflow-x:hidden}
 
 <script src="firebase-config.js"></script>
 <script src="committee-passbook.js"></script>
-<script src="committee-finalists.js"></script>
+<script src="committee-finalists.js?v=finalist-order"></script>
 <script>
 const $=(s,el=document)=>el.querySelector(s);
 const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -261,7 +261,7 @@ const auth=firebase.auth(), db=firebase.firestore(), storage=firebase.storage();
 try{db.enablePersistence({synchronizeTabs:true}).catch(function(){});}catch(_){}
 
 let MY_UID=null, stage=1, view="s1";
-let allGroups=[], finalists={published:false,groups:[]}, agendaRows=[], myScores={}, scoring={};
+let allGroups=[], finalists={published:false,groups:[]}, myScores={}, scoring={};
 let gfilesMap={}, myDocs={};
 let scoreDrafts={1:{},2:{}};
 const savingScores=new Set();
@@ -551,7 +551,6 @@ function subscribeLive(){
       watchStage2Submission();
       reRenderD();
     },()=>{}),
-    db.doc("settings/agenda").onSnapshot(d=>{agendaRows=d.data()?.rows||[]; reRenderD();},()=>{}),
     db.collection("groups").onSnapshot(s=>{ allGroups=s.docs.map(x=>({id:x.id,...x.data()})).sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||""))); reRenderD(); },()=>{}),
     db.collection("groupFiles").onSnapshot(s=>{ gfilesMap={}; s.docs.forEach(x=>gfilesMap[x.id]=x.data()); reRenderD(); },()=>{}),
     db.collection("committeeScores").where("committeeUid","==",MY_UID).onSnapshot(s=>{
@@ -562,18 +561,16 @@ function subscribeLive(){
 }
 
 async function loadData(){
-  const [gs,fin,sc,scr,gf,docs,agenda]=await Promise.all([
+  const [gs,fin,sc,scr,gf,docs]=await Promise.all([
     db.collection("groups").get(),
     db.doc("settings/finalists").get(),
     db.collection("committeeScores").where("committeeUid","==",MY_UID).get(),
     db.doc("settings/scoring").get(),
     db.collection("groupFiles").get(),
-    db.doc("committeeDocs/"+MY_UID).get(),
-    db.doc("settings/agenda").get()
+    db.doc("committeeDocs/"+MY_UID).get()
   ]);
   allGroups=gs.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||"")));
   finalists=fin.exists?fin.data():{published:false,groups:[]};
-  agendaRows=agenda.data()?.rows||[];
   myScores=scoresFromSnapshot(sc);
   scoring=scr.exists?scr.data():{};
   gfilesMap={}; gf.docs.forEach(d=>gfilesMap[d.id]=d.data());
@@ -583,7 +580,7 @@ function groupsForStage(){
   const cur=allGroups.filter(g=>(g.cohort==="next"?"next":"current")==="current");
   if(stage===1) return cur;
   if(!finalists.published) return [];
-  return orderedCommitteeFinalists(cur,finalists.groups||[],agendaRows);
+  return orderedCommitteeFinalists(cur,finalists.groups||[]);
 }
 
 function oralRoundId(data){
