@@ -828,13 +828,13 @@ table.stab .na{color:#b9c2c8}
   </div>
 </main>
 
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-functions-compat.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" integrity="sha384-ZaR6mWzmJtrRibZ1Vm7SoHFr8OXjyAuGAXalGDKqbxFT18oi/z+oZLIRFkpeNor1" crossorigin="anonymous"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" integrity="sha384-I1LYojsZ5RM1cOda44Z2h42Qa6YfsQ1XkXxREnhp4ueYBR/4d1pG1K+NZM537Vsj" crossorigin="anonymous"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js" integrity="sha384-Ke0FJhH7LyRqDxZ0wt+/OXV38yfQVu7g9VPEEGjYmB4RVOY/ta04uecRhsMwT7V3" crossorigin="anonymous"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js" integrity="sha384-XgUhjZUY/4vSJ8bUS7DFmLGK73fbJgS+nlrQDEC5X3QBpGgO+597wN8Syegw3ONj" crossorigin="anonymous"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-functions-compat.js" integrity="sha384-hB0JJ4rNFhrwFXdiM7+wikJ3oIxttbx7D6zdYANzqbCt8CL8nLpOgbABsh5Mp3WC" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
 <script src="firebase-config.js"></script>
 <script src="managed-storage.js"></script>
 <script src="committee-passbook.js"></script>
@@ -3432,23 +3432,28 @@ async function deleteFile(gid,rk,slot){
 
   if(!confirm("確定刪除「"+(f.name||"檔案")+"」？此操作無法復原。"))return;
 
+  const doc=db.doc("groupFiles/"+gid);
+  const stillSelected=data=>{
+    const current=data?.[rk]?.[slot];
+    if(!current||current.path!==f.path||current.url!==f.url||current.at!==f.at){
+      throw new Error("檔案已更新，請確認目前的檔案後再操作。");
+    }
+  };
+
   try{
+    stillSelected((await doc.get({source:"server"})).data());
     const ref=managedStorageRef(storage,f,"groups/"+gid);
+    let removed=false;
     if(ref){
-      await ref.delete().catch(e=>{
+      try{
+        await ref.delete();
+        removed=true;
+      }catch(e){
         if(e.code!=="storage/object-not-found")throw e;
-      });
+      }
     }
 
-    await db.doc("groupFiles/"+gid).update({
-      [rk+"."+slot]:firebase.firestore.FieldValue.delete()
-    });
-
-    if(FILES_MAP[gid]&&FILES_MAP[gid][rk]){
-      delete FILES_MAP[gid][rk][slot];
-    }
-
-    if(ref&&f.size){
+    if(removed&&f.size){
       try{
         await db.doc("settings/storage").set({
           bytes:firebase.firestore.FieldValue.increment(-Number(f.size))
@@ -3456,9 +3461,16 @@ async function deleteFile(gid,rk,slot){
       }catch(_){}
     }
 
-    renderFilesTab();
+    await db.runTransaction(async transaction=>{
+      const latest=(await transaction.get(doc)).data();
+      if(!latest?.[rk]?.[slot])return;
+      stillSelected(latest);
+      transaction.update(doc,{[rk+"."+slot]:firebase.firestore.FieldValue.delete()});
+    });
   }catch(e){
     alert("刪除失敗："+(e.code||e.message));
+  }finally{
+    await loadFilesTab();
   }
 }
 
@@ -4451,12 +4463,12 @@ function teacherAOA(sem){
   ];
 }
 
-function committeeAOA(stage,mode,scores=CSCORES){
-  const {stat}=committeeCompute(stage,mode==="pop",scores);
-  const rows=committeeRowsRaw(stage,mode,scores);
+function committeeAOA(stage,mode,scores,roster,reviewers){
+  const {stat}=committeeCompute(stage,mode==="pop",scores,roster);
+  const rows=committeeRowsRaw(stage,mode,scores,roster);
   const head=["組別編號","組長","專題題目"];
 
-  COMMITTEE.forEach(c=>{
+  reviewers.forEach(c=>{
     head.push(c.name+"·原始",c.name+"·標準化",c.name+"·常態化");
   });
 
@@ -4467,7 +4479,7 @@ function committeeAOA(stage,mode,scores=CSCORES){
   rows.forEach(r=>{
     const line=[r.groupNo,r.leaderName,r.topic];
 
-    COMMITTEE.forEach(c=>{
+    reviewers.forEach(c=>{
       line.push(r["raw_"+c.uid],r["z_"+c.uid],r["nrm_"+c.uid]);
     });
 
@@ -4478,7 +4490,7 @@ function committeeAOA(stage,mode,scores=CSCORES){
   const means=["平均數","",""];
   const deviations=["標準差","",""];
 
-  COMMITTEE.forEach(c=>{
+  reviewers.forEach(c=>{
     const s=stat[c.uid];
     means.push(s?Math.round(s.mean*10000)/10000:"","","");
     deviations.push(s?Math.round(s.sd*10000)/10000:"","","");
@@ -4798,7 +4810,7 @@ $("#downloadAwards").onclick=async()=>{
   }
 };
 
-document.addEventListener("click",e=>{
+document.addEventListener("click",async e=>{
   const b=e.target.closest("[data-xlsx]");
   if(!b)return;
 
@@ -4813,18 +4825,45 @@ document.addEventListener("click",e=>{
     const practice=which.startsWith("p");
     if(practice&&practiceSettings?.status!=="active")return;
     const stage=Number(which[1]);
-    const scores=practice?practiceScores:CSCORES;
-
-    xlsxDownload([
-      ["母體(STDEVP)",committeeAOA(stage,"pop",scores)],
-      ["樣本(STDEV)",committeeAOA(stage,"sample",scores)]
-    ],"校外委員_"+(practice?"模擬_":"")+(stage===1?"第一階段":"第二階段")+"成績.xlsx");
+    let scores=practice?practiceScores:CSCORES;
+    let reviewers=COMMITTEE;
+    let roster;
+    let label=practice?"模擬":"未確認草稿";
+    b.disabled=true;
+    try{
+      if(!practice){
+        const round=awardRoundId(await db.doc("settings/finalists").get({source:"server"}));
+        const plan=(await db.doc(committeePlanPath(round,stage)).get({source:"server"})).data();
+        if(committeePlanComplete(plan)){
+          const verified=await readVerifiedCommitteeScores(stage,round);
+          if(verified.plan.id!==plan.id||
+            awardRoundId(await db.doc("settings/finalists").get({source:"server"}))!==round){
+            throw new Error("競賽屆別已更新，請重試。");
+          }
+          const groups=currentGroupList().filter(g=>plan.groupIds.includes(g.id))
+            .sort((a,b)=>String(a.groupNo||"").localeCompare(String(b.groupNo||"")));
+          if(groups.length!==plan.groupIds.length)throw new Error("有正式組別尚未載入，請重試。");
+          roster={groups,finalists:plan.groupIds.map(gid=>({gid}))};
+          reviewers=plan.reviewerUids.map(uid=>COMMITTEE.find(c=>c.uid===uid)||{uid,name:"已停用委員"});
+          scores=verified.scores;
+          label="正式";
+        }
+      }
+      xlsxDownload([
+        [label+" 母體(STDEVP)",committeeAOA(stage,"pop",scores,roster,reviewers)],
+        [label+" 樣本(STDEV)",committeeAOA(stage,"sample",scores,roster,reviewers)]
+      ],"校外委員_"+label+"_"+(stage===1?"第一階段":"第二階段")+"成績.xlsx");
+    }catch(error){
+      alert("匯出失敗："+(error.message||error.code));
+    }finally{
+      b.disabled=false;
+    }
   }else if(which==="cdocs"){
     const payType={post:"郵局",bank:"銀行"};
 
     const head=[
       "姓名","電子郵件","身分證字號","戶籍地址",
-      "匯款方式","郵局帳號","銀行代碼","分行","銀行帳號","存簿封面"
+      "匯款方式","郵局帳號","銀行代碼","分行","銀行帳號","存簿封面狀態"
     ];
 
     const rows=COMMITTEE.map(c=>{
@@ -4840,7 +4879,7 @@ document.addEventListener("click",e=>{
         d.bankCode||"",
         d.bankBranch||"",
         d.bankAccount||"",
-        (d.passbook&&d.passbook.url)||""
+        hasFile(d.passbook)?"已上傳":"未上傳"
       ];
     });
 
