@@ -185,6 +185,16 @@ table.stab .na{color:#b9c2c8}
 #awardSummary{margin:0}
 .award-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px 14px}
 .award-fields label{margin-top:0}
+.official-score-tools{
+  display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;
+  gap:8px 12px;margin-bottom:12px;padding:6px 0;background:var(--bg);
+}
+.official-score-tools .msg{margin:0;min-height:0}
+@media(min-width:641px){
+  html:has([data-pane="score"].on #officialScores:not(.hidden)),
+  body:has([data-pane="score"].on #officialScores:not(.hidden)){overflow-x:clip}
+  .official-score-tools{position:sticky;top:56px;z-index:8}
+}
 #__np{position:fixed;top:0;left:0;height:4px;width:0;background:var(--accent);z-index:99999;opacity:0;transition:width .25s,opacity .3s}
 #__np.on{opacity:1}
 #__toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#10222E;color:#fff;padding:11px 20px;border-radius:999px;font-size:14px;z-index:99999;opacity:0;pointer-events:none;display:flex;align-items:center;gap:10px}
@@ -754,6 +764,10 @@ table.stab .na{color:#b9c2c8}
       <button type="button" class="subtab" data-score-view="awards" aria-pressed="false" aria-controls="awardScoreView">得獎名單</button>
     </nav>
     <div id="officialScores">
+    <div class="official-score-tools">
+      <span class="msg" id="formalScoresRefreshMsg" role="status"></span>
+      <button type="button" class="btn btn-sm" id="reloadFormalScores">重新整理正式成績</button>
+    </div>
     <section class="panel">
       <div class="panel-head"><h2>正式委員名單與評分進度</h2></div>
       <p class="hint">尚未確認的階段會預設勾選所有校外委員。確認時會記下正式委員與應評組別。第一筆正式成績確認後，該階段名單即鎖定。</p>
@@ -765,10 +779,7 @@ table.stab .na{color:#b9c2c8}
     <section class="panel">
       <div class="panel-head">
         <h2>指導教授第一次成績</h2>
-        <div>
-          <button class="btn btn-sm" id="reloadTG">重新整理</button>
-          <button class="btn btn-sm" data-xlsx="t1">下載 Excel</button>
-        </div>
+        <button class="btn btn-sm" data-xlsx="t1">下載 Excel</button>
       </div>
       <div id="tg1Host"></div>
     </section>
@@ -3850,13 +3861,13 @@ async function loadTeacherScores(){
   renderTeacherTable(2,"tg2Host");
 }
 
-async function refreshScores(){
+async function refreshScores(options={}){
   try{
     await loadAccounts();
 
     const [grades,scores]=await Promise.all([
-      db.collection("grades").get(),
-      db.collection("committeeScores").get()
+      db.collection("grades").get(options),
+      db.collection("committeeScores").get(options)
     ]);
 
     GRADES={};
@@ -3866,12 +3877,24 @@ async function refreshScores(){
     renderTeacherTable(1,"tg1Host");
     renderTeacherTable(2,"tg2Host");
     renderCommitteeTables();
+    return true;
   }catch(e){
     console.warn("成績重新整理失敗",e);
+    return false;
   }
 }
 
-$("#reloadTG").onclick=()=>refreshScores();
+$("#reloadFormalScores").onclick=async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;
+  flash("formalScoresRefreshMsg","正在重新整理正式成績…");
+  try{
+    const refreshed=await refreshScores({source:"server"});
+    flash("formalScoresRefreshMsg",refreshed?"正式成績已更新。":"無法取得最新成績，請確認連線後再試。",refreshed);
+  }finally{
+    button.disabled=false;
+  }
+};
 
 function scoreTabActive(){
   return $('.tabpane[data-pane="score"]').classList.contains("on");
@@ -5260,7 +5283,7 @@ if("serviceWorker" in navigator){
 
   document.addEventListener("click",function(e){
     var b=e.target.closest("button.btn");
-    if(!b||b.disabled||b.closest("dialog")||b.matches("#fillFromRank,#startPractice,#clearPractice,#openAwards,#applyAwardRanking,#retryAwards,#saveAwards,#downloadAwards,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
+    if(!b||b.disabled||b.closest("dialog")||b.matches("#reloadFormalScores,#fillFromRank,#startPractice,#clearPractice,#openAwards,#applyAwardRanking,#retryAwards,#saveAwards,#downloadAwards,[data-edit-committee-doc],[data-pick-passbook],[data-delete-passbook],#committeeAccList [data-act=reset-pw]"))return;
 
     busyButtons.add(b);
     b.classList.add("btn-loading");
