@@ -210,16 +210,63 @@ table.stab .na{color:#b9c2c8}
   .stage-bar{flex-wrap:wrap}
 }
 
-#certificateDialog{width:min(1050px,calc(100% - 24px));max-height:90vh;overflow:auto}
+#certificateDialog{
+  width:calc(100% - 40px);max-width:1600px;max-height:94dvh;
+  padding:0 24px 24px;overflow:auto;overscroll-behavior:contain;
+}
 #certificateDialog::backdrop{background:#182b38aa}
-.certificate-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:24px}
-.certificate-editor label{display:block;margin:10px 0 4px}
-.certificate-editor fieldset{min-width:0;padding:12px;border:1px solid var(--line);border-radius:8px;margin:10px 0}
-.certificate-editor .actions{margin-top:10px}
-#certificateCrop{width:100%;max-width:420px;background:#f6f7f8;border:1px dashed #8b9aa5;touch-action:none;cursor:grab}
-#certificatePreview{display:block;width:100%;height:auto;border:1px solid #d3dce2}
-.certificate-serials{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-@media(max-width:760px){.certificate-grid{grid-template-columns:1fr;gap:14px}}
+.certificate-header{
+  position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;
+  gap:16px;padding:16px 0;background:#fff;border-bottom:1px solid var(--line);
+}
+#certificateMsg{margin:8px 0 10px}
+#certificateMsg:empty{min-height:0;margin:0}
+.certificate-grid{
+  display:grid;align-items:start;gap:16px;margin-top:14px;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,.84fr) minmax(0,1.7fr);
+  grid-template-areas:"stamp issue history preview";
+}
+#certificateStampEditor{grid-area:stamp}
+#certificateIssueForm{grid-area:issue;min-width:0}
+#certificateHistory{grid-area:history}
+.certificate-preview{grid-area:preview;min-width:0}
+.certificate-grid fieldset{min-width:0;margin:0;padding:12px 14px 16px;border:1px solid var(--line);border-radius:10px}
+.certificate-grid legend,.certificate-preview>label{font-size:15px;font-weight:700;color:var(--ink)}
+.certificate-grid label{margin:10px 0 5px}
+.certificate-preview>label,.certificate-grid .hint{margin:0 0 8px}
+.certificate-preview select{margin-bottom:8px}
+.certificate-grid input[type="range"]{display:block;width:100%;margin:0;accent-color:var(--primary)}
+.certificate-grid .actions{margin-top:18px;padding-top:12px;border-top:1px solid var(--line)}
+.certificate-stamp-save{margin-top:12px}
+#certificateIssueForm .actions>.btn,#certificateHistory .actions>.btn{width:100%}
+#certificateCrop{
+  display:block;width:100%;height:auto;margin:12px 0 14px;background:#f6f7f8;
+  border:1px dashed #8b9aa5;touch-action:none;cursor:grab;
+}
+#certificatePreview{
+  display:block;width:min(100%,max(320px,calc((94dvh - 224px) * .706)));
+  height:auto;margin-inline:auto;border:1px solid var(--line);
+}
+.certificate-serials{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;margin-top:4px}
+@media(max-width:1199px){
+  .certificate-grid{
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.65fr);
+    grid-template-areas:"stamp issue preview" "stamp history preview";
+  }
+}
+@media(max-width:900px){
+  .certificate-grid{
+    grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);
+    grid-template-areas:"stamp preview" "issue preview" "history preview";
+  }
+  .certificate-preview{position:sticky;top:78px}
+}
+@media(max-width:620px){
+  #certificateDialog{width:calc(100% - 20px);padding:0 14px 16px}
+  .certificate-grid{grid-template-columns:minmax(0,1fr);grid-template-areas:"stamp" "issue" "history" "preview"}
+  .certificate-preview{position:static}
+  #certificatePreview{width:100%}
+}
 
 [id^="rulesCurrent"] > div > a {
   flex: 1;
@@ -841,52 +888,56 @@ table.stab .na{color:#b9c2c8}
 </main>
 
 <dialog class="card" id="certificateDialog" aria-labelledby="certificateTitle">
-  <h2 id="certificateTitle">匯出獎狀 Word</h2>
+  <header class="certificate-header">
+    <h2 id="certificateTitle">匯出獎狀 Word</h2>
+    <button type="button" class="btn btn-sm" id="closeCertificates">關閉</button>
+  </header>
   <p class="msg" id="certificateMsg" role="status" aria-live="polite"></p>
   <div class="certificate-grid">
-    <div class="certificate-editor">
-      <fieldset id="certificateStampEditor" disabled>
-        <legend>主任章</legend>
-        <label for="certificateImage">上傳主任章（PNG／JPG，建議透明 PNG）</label>
-        <input type="file" id="certificateImage" accept="image/png,image/jpeg">
-        <canvas id="certificateCrop" width="864" height="301" aria-label="主任章調整框，可按住圖片拖曳"></canvas>
-        <label for="certificateZoom">大小</label>
-        <input id="certificateZoom" type="range" min="25" max="300" value="100">
-        <label for="certificateX">左右位置</label>
-        <input id="certificateX" type="range" min="-70" max="70" value="0">
-        <label for="certificateY">上下位置</label>
-        <input id="certificateY" type="range" min="-70" max="70" value="0">
+    <fieldset id="certificateStampEditor" disabled>
+      <legend>主任章</legend>
+      <label for="certificateImage">上傳主任章（PNG／JPG，建議透明 PNG）</label>
+      <input type="file" id="certificateImage" accept="image/png,image/jpeg">
+      <canvas id="certificateCrop" width="864" height="301" aria-label="主任章調整框，可按住圖片拖曳"></canvas>
+      <label for="certificateZoom">大小</label>
+      <input id="certificateZoom" type="range" min="25" max="300" value="100">
+      <label for="certificateX">左右位置</label>
+      <input id="certificateX" type="range" min="-70" max="70" value="0">
+      <label for="certificateY">上下位置</label>
+      <input id="certificateY" type="range" min="-70" max="70" value="0">
+      <div class="actions">
+        <button type="button" class="btn btn-sm" id="centerCertificateStamp">置中</button>
+        <button type="button" class="btn btn-sm" id="resetCertificateStamp">重設大小與位置</button>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm certificate-stamp-save" id="saveCertificateStamp">儲存主任章</button>
+    </fieldset>
+    <form id="certificateIssueForm">
+      <fieldset id="certificateIssuance" disabled>
+        <legend>登記發證</legend>
+        <p class="hint" id="certificateIssueHint">每組一張，佳作共用同一個號碼。請依全系登記表填號。</p>
+        <label for="certificateDate">獎狀日期</label>
+        <input id="certificateDate" type="date" min="1912-01-01" max="9999-12-31" required>
+        <div class="certificate-serials" id="certificateSerials"></div>
         <div class="actions">
-          <button type="button" class="btn btn-sm" id="centerCertificateStamp">置中</button>
-          <button type="button" class="btn btn-sm" id="resetCertificateStamp">重設大小與位置</button>
-          <button type="button" class="btn btn-primary btn-sm" id="saveCertificateStamp">儲存主任章</button>
+          <button type="submit" class="btn btn-primary">登記並下載 Word ZIP</button>
         </div>
       </fieldset>
-      <form id="certificateIssueForm">
-        <fieldset id="certificateIssuance" disabled>
-          <legend>登記發證</legend>
-          <p class="hint" id="certificateIssueHint">每組一張，佳作共用同一個號碼。請依全系登記表填號。</p>
-          <label for="certificateDate">獎狀日期</label>
-          <input id="certificateDate" type="date" min="1912-01-01" max="9999-12-31" required>
-          <div class="certificate-serials" id="certificateSerials"></div>
-          <button type="submit" class="btn btn-primary">登記並下載 Word ZIP</button>
-        </fieldset>
-      </form>
-      <fieldset id="certificateHistory" disabled>
-        <legend>歷次發證與補印</legend>
-        <label for="certificateBatch">發證批次</label>
-        <select id="certificateBatch"><option value="">選擇已發證批次</option></select>
+    </form>
+    <fieldset id="certificateHistory" disabled>
+      <legend>歷次發證與補印</legend>
+      <label for="certificateBatch">發證批次</label>
+      <select id="certificateBatch"><option value="">選擇已發證批次</option></select>
+      <div class="actions">
         <button type="button" class="btn" id="reprintCertificates" disabled>下載原批次 Word ZIP</button>
-      </fieldset>
-    </div>
-    <div>
+      </div>
+    </fieldset>
+    <div class="certificate-preview">
       <label for="certificateExample">版面預覽</label>
       <select id="certificateExample" aria-label="選擇要預覽的獎狀"></select>
       <p class="hint">預覽供核對位置與文字。請用 Word 確認字型與列印邊界。</p>
       <canvas id="certificatePreview" width="892" height="1263" aria-label="獎狀版面預覽"></canvas>
     </div>
   </div>
-  <button type="button" class="btn" id="closeCertificates">關閉</button>
 </dialog>
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" integrity="sha384-ZaR6mWzmJtrRibZ1Vm7SoHFr8OXjyAuGAXalGDKqbxFT18oi/z+oZLIRFkpeNor1" crossorigin="anonymous"></script>
