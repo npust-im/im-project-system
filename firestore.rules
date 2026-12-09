@@ -545,6 +545,70 @@ service cloud.firestore {
         && validAwardList() && request.resource.data.version == resource.data.version + 1;
     }
 
+    // 主任章與發證紀錄僅系辦可存取。已發證資料保留供補印。
+    match /certificateStamps/{stampId} {
+      function validStamp() {
+        let stamp = request.resource.data;
+        return stamp.keys().hasOnly(['image', 'x', 'y', 'zoom', 'createdAt'])
+          && stamp.image is string && stamp.image.size() <= 480000
+          && stamp.x is int && stamp.x >= -70 && stamp.x <= 70
+          && stamp.y is int && stamp.y >= -70 && stamp.y <= 70
+          && stamp.zoom is int && stamp.zoom >= 25 && stamp.zoom <= 300
+          && stamp.createdAt == request.time;
+      }
+      allow read: if isAdmin();
+      allow create: if isAdmin() && validStamp();
+    }
+
+    match /certificateSettings/stamp {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['stampId'])
+        && request.resource.data.stampId is string
+        && existsAfter(/databases/$(database)/documents/certificateStamps/$(request.resource.data.stampId));
+    }
+
+    match /certificateBatches/{roundId} {
+      function reserved(numbers, index) {
+        let number = numbers[index];
+        return number is string && number.matches('[0-9]{6}')
+          && getAfter(/databases/$(database)/documents/certificateNumbers/$(number)).data.roundId == roundId;
+      }
+      function validBatch() {
+        let batch = request.resource.data;
+        let saved = get(/databases/$(database)/documents/awardLists/$(roundId)).data;
+        let plan = officialCommitteePlan(roundId, 2);
+        let numbers = batch.numbers;
+        return batch.keys().hasOnly(['numbers', 'entries', 'academicYear', 'awardVersion', 'stampId', 'date', 'template', 'createdAt'])
+          && batch.entries == saved.entries && batch.academicYear == saved.academicYear
+          && batch.awardVersion == saved.version && saved.rankingPlanId == plan.id
+          && plan.reviewerUids.size() > 0 && plan.verifiedUids.hasAll(plan.reviewerUids)
+          && numbers is list
+          && numbers.size() == (saved.entries.size() > 3 ? 4 : saved.entries.size())
+          && numbers.size() > 0 && numbers.toSet().size() == numbers.size()
+          && reserved(numbers, 0)
+          && (numbers.size() < 2 || reserved(numbers, 1))
+          && (numbers.size() < 3 || reserved(numbers, 2))
+          && (numbers.size() < 4 || reserved(numbers, 3))
+          && batch.template == 'v1'
+          && batch.date is string && batch.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          && batch.stampId is string
+          && get(/databases/$(database)/documents/certificateSettings/stamp).data.stampId == batch.stampId
+          && batch.createdAt == request.time;
+      }
+
+      allow read: if isAdmin();
+      allow create: if isAdmin() && roundId == oralRoundId() && validBatch();
+    }
+
+    match /certificateNumbers/{number} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && number.matches('[0-9]{6}')
+        && request.resource.data.keys().hasOnly(['roundId'])
+        && request.resource.data.roundId == oralRoundId()
+        && number in getAfter(/databases/$(database)/documents/certificateBatches/$(request.resource.data.roundId)).data.numbers;
+    }
+
     // 儲存空間用量。
     match /settings/storage {
       allow read: if true;
