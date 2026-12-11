@@ -281,11 +281,28 @@ service cloud.firestore {
       return topic is string && topic.matches('.*\\S.*');
     }
 
-    function gfKeysOk(gid, keys) {
+    function finalFileOk(file, gid, slot, extensions) {
+      return file is map && file.path is string
+        && file.path.matches('groups/[^/]+/r3/' + slot + '_[0-9]+_[a-z0-9]+[.](' + extensions + ')')
+        && file.path.split('/')[1] == gid
+        && file.name is string && file.name.lower().matches('.+[.](' + extensions + ')')
+        && file.size is int && file.size > 0 && file.size < 50 * 1024 * 1024;
+    }
+
+    function finalFilesOk(gid, previous) {
+      let round = request.resource.data.get('r3', {});
+      let slots = round.diff(previous).affectedKeys();
+      return slots.hasOnly(['reportWord', 'reportPdf', 'slidesPpt'])
+        && (!slots.hasAny(['reportWord']) || finalFileOk(round.reportWord, gid, 'reportWord', 'doc|docx'))
+        && (!slots.hasAny(['reportPdf']) || finalFileOk(round.reportPdf, gid, 'reportPdf', 'pdf'))
+        && (!slots.hasAny(['slidesPpt']) || finalFileOk(round.slidesPpt, gid, 'slidesPpt', 'ppt|pptx'));
+    }
+
+    function gfKeysOk(gid, keys, previousRound3) {
       return keys.hasOnly(['r1', 'r2', 'r3'])
         && (!keys.hasAny(['r1']) || (rWritable('r1') && hasProjectTopic(gid)))
         && (!keys.hasAny(['r2']) || (rWritable('r2') && finalistUploadAllowed(gid)))
-        && (!keys.hasAny(['r3']) || rWritable('r3'));
+        && (!keys.hasAny(['r3']) || (rWritable('r3') && finalFilesOk(gid, previousRound3)));
     }
 
     // 帳號資料。
@@ -371,7 +388,7 @@ service cloud.firestore {
           && request.auth.uid == gid
           && notLocked()
           && currentGroup(gid)
-          && gfKeysOk(gid, request.resource.data.keys())
+          && gfKeysOk(gid, request.resource.data.keys(), {})
         );
 
       allow update: if isAdmin()
@@ -383,7 +400,8 @@ service cloud.firestore {
           && gfKeysOk(gid,
             request.resource.data.diff(
               resource.data
-            ).affectedKeys()
+            ).affectedKeys(),
+            resource.data.get('r3', {})
           )
         );
 

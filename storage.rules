@@ -43,8 +43,17 @@ service firebase.storage {
     }
 
     match /groups/{groupId}/{round}/{fileName} {
+      function finalSubmissionType() {
+        let type = request.resource.contentType;
+        return (fileName.matches('reportWord_[0-9]+_[a-z0-9]+[.]doc') && type == 'application/msword')
+          || (fileName.matches('reportWord_[0-9]+_[a-z0-9]+[.]docx') && type == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+          || (fileName.matches('reportPdf_[0-9]+_[a-z0-9]+[.]pdf') && type == 'application/pdf')
+          || (fileName.matches('slidesPpt_[0-9]+_[a-z0-9]+[.]ppt') && type == 'application/vnd.ms-powerpoint')
+          || (fileName.matches('slidesPpt_[0-9]+_[a-z0-9]+[.]pptx') && type == 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+      }
       allow create: if round in ['r1', 'r2', 'r3'] && isStudentOwner(groupId) && under50MB()
         && request.resource.size > 0
+        && (round != 'r3' || finalSubmissionType())
         && firestore.get(/databases/(default)/documents/groups/$(groupId)).data.get('cohort', 'current') == 'current';
     }
 

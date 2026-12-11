@@ -559,13 +559,13 @@ table.stab .na{color:#b9c2c8}
         <h2>專題規定／說明文件</h2>
         <span class="hint">顯示於學生對應的上傳分頁</span>
       </div>
-      <p class="hint">支援 PDF、PNG、JPG；單檔小於 50MB。可新增多個文件，並逐一取代或刪除。</p>
+      <p class="hint">支援 Word（.doc、.docx）、PDF、PNG、JPG，單檔小於 50MB。可新增多個文件，並逐一取代或刪除。</p>
 
       <div data-rblock="1" class="setgrp">
         <strong>第一次上傳規定（報告／簡報／補充資料）</strong>
         <div id="rulesCurrent1"></div>
         <label class="btn btn-sm">
-          <input type="file" data-rulesfile="1" multiple accept=".pdf,.png,.jpg,.jpeg" style="display:none">
+          <input type="file" data-rulesfile="1" multiple accept=".doc,.docx,.pdf,.png,.jpg,.jpeg" style="display:none">
           新增文件
         </label>
         <span class="msg" id="rulesMsg1"></span>
@@ -575,17 +575,17 @@ table.stab .na{color:#b9c2c8}
         <strong>第二次上傳規定（入選組別：發表簡報）</strong>
         <div id="rulesCurrent2"></div>
         <label class="btn btn-sm">
-          <input type="file" data-rulesfile="2" multiple accept=".pdf,.png,.jpg,.jpeg" style="display:none">
+          <input type="file" data-rulesfile="2" multiple accept=".doc,.docx,.pdf,.png,.jpg,.jpeg" style="display:none">
           新增文件
         </label>
         <span class="msg" id="rulesMsg2"></span>
       </div>
 
       <div data-rblock="3" class="setgrp">
-        <strong>第三次上傳規定（最終成果：報告／簡報）</strong>
+        <strong>第三次上傳規定（最終成果：報告 Word、報告 PDF、簡報 PPT）</strong>
         <div id="rulesCurrent3"></div>
         <label class="btn btn-sm">
-          <input type="file" data-rulesfile="3" multiple accept=".pdf,.png,.jpg,.jpeg" style="display:none">
+          <input type="file" data-rulesfile="3" multiple accept=".doc,.docx,.pdf,.png,.jpg,.jpeg" style="display:none">
           新增文件
         </label>
         <span class="msg" id="rulesMsg3"></span>
@@ -962,6 +962,7 @@ table.stab .na{color:#b9c2c8}
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
 <script src="firebase-config.js"></script>
 <script src="managed-storage.js"></script>
+<script src="project-upload-formats.js"></script>
 <script src="committee-passbook.js"></script>
 <script src="committee-finalists.js?v=agenda-order"></script>
 <script src="committee-simulation.js?v=all-committee"></script>
@@ -1057,7 +1058,7 @@ let savedAcademicYear="";
 const FILE_ROUND_SLOTS={
   r1:[["report","報告"],["slides","簡報"],["extra","補充"]],
   r2:[["slides","發表簡報"]],
-  r3:[["report","報告"],["slides","簡報"]]
+  r3:[...FINAL_UPLOAD_SLOTS.map(({key,label})=>[key,label]),["report","舊版報告"],["slides","舊版簡報"]]
 };
 
 const rulesBusy=new Set();
@@ -2127,7 +2128,7 @@ function renderRulesCurrent(up){
       '<label class="btn btn-sm">'+
       '<input type="file" data-rulesfile="'+n+
       '" data-rule-id="'+esc(f.id)+
-      '" accept=".pdf,.png,.jpg,.jpeg" style="display:none">取代</label>'+
+      '" accept="'+PROJECT_RULES_ACCEPT+'" style="display:none">取代</label>'+
       '<button class="btn btn-sm btn-danger" data-rulesremove="'+n+
       '" data-rule-id="'+esc(f.id)+'">刪除</button></div>'
     ).join("")||'<p class="hint">尚未上傳。</p>';
@@ -2185,8 +2186,8 @@ $("#adminView").addEventListener("change",async e=>{
   if(!files.length||rulesBusy.has(n))return;
 
   for(const file of files){
-    if(!/\.(pdf|png|jpe?g)$/i.test(file.name)){
-      flash(msgId,"僅支援 PDF、PNG、JPG。",false);
+    if(!PROJECT_RULES_ACCEPT.split(",").includes(extOf(file.name))){
+      flash(msgId,"僅支援 Word（.doc、.docx）、PDF、PNG、JPG。",false);
       inp.value="";
       return;
     }
@@ -2213,13 +2214,11 @@ $("#adminView").addEventListener("change",async e=>{
       let result;
 
       try{
-        await ref.put(file,{
-          contentType:file.type||(
-            ext===".pdf"
-              ?"application/pdf"
-              :"image/"+(ext===".png"?"png":"jpeg")
-          )
-        });
+        const [type,contentType]=PROJECT_DOCUMENT_TYPES[ext];
+        const metadata={contentType};
+        if(type==="word")metadata.contentDisposition="attachment; filename*=UTF-8''"+
+          encodeURIComponent(file.name).replace(/['()*]/g,c=>"%"+c.charCodeAt(0).toString(16));
+        await ref.put(file,metadata);
 
         const url=await ref.getDownloadURL();
 
@@ -2228,7 +2227,7 @@ $("#adminView").addEventListener("change",async e=>{
           url:url,
           path:path,
           name:file.name,
-          type:ext===".pdf"?"pdf":"image"
+          type:type
         });
       }catch(err){
         try{await ref.delete();}catch(_){}

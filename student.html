@@ -468,6 +468,7 @@ html,body{overflow-x:hidden}
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js" integrity="sha384-XgUhjZUY/4vSJ8bUS7DFmLGK73fbJgS+nlrQDEC5X3QBpGgO+597wN8Syegw3ONj" crossorigin="anonymous"></script>
 <script src="firebase-config.js"></script>
 <script src="managed-storage.js"></script>
+<script src="project-upload-formats.js"></script>
 
 <script>
 const $=(s,el=document)=>el.querySelector(s);
@@ -1014,22 +1015,7 @@ const ROUND_DEFS={
   r3:{
     no:"第三次",
     title:"最終成果",
-    slots:[
-      {
-        key:"report",
-        label:"報告 Word",
-        required:true,
-        accept:".doc,.docx,.pdf",
-        hint:"Word 或 PDF"
-      },
-      {
-        key:"slides",
-        label:"簡報 PPT",
-        required:true,
-        accept:".ppt,.pptx,.pdf",
-        hint:"PPT 或 PDF"
-      }
-    ]
+    slots:FINAL_UPLOAD_SLOTS
   }
 };
 
@@ -1046,7 +1032,7 @@ function roundDone(rk){
   return (rk!=="r1"||!!myTopic.trim())&&
     def.slots
       .filter(slot=>slot.required)
-      .every(slot=>record[slot.key]&&record[slot.key].url);
+      .every(slot=>(rk==="r3"?finalUploadFile(record,slot):record[slot.key])?.url);
 }
 
 function rulesFiles(up,n){
@@ -1069,6 +1055,8 @@ function rulesEmbed(url,type){
   if(!url){
     return '<p class="rules-none">系辦尚未上傳本次規定文件。</p>';
   }
+
+  if(type==="word")return "";
 
   if(type==="image"){
     return '<div class="rules-embed">'+
@@ -1272,8 +1260,9 @@ async function renderRound(){
         '<div style="margin-bottom:20px">'+
           '<p><a href="'+esc(safeUrl(file.url))+
           '" target="_blank" rel="noopener">'+
-          esc(file.name||"規定文件")+'</a></p>'+
-          rulesEmbed(file.url,file.type)+
+          esc(file.name||"規定文件")+'</a>'+
+          (file.type==="word"?' <span class="slot-hint">（點檔名下載 Word）</span>':"")+
+          '</p>'+rulesEmbed(file.url,file.type)+
         '</div>'
       ).join("")||rulesEmbed("","");
 
@@ -1301,7 +1290,8 @@ async function renderRound(){
           '[data-slot="'+def.key+'"]'
         );
 
-        const file=(myFiles[rk]||{})[def.key];
+        const record=myFiles[rk]||{};
+        const file=rk==="r3"?finalUploadFile(record,def):record[def.key];
 
         $("[data-file-state]",slot).innerHTML=
           file&&file.url
@@ -1467,11 +1457,8 @@ function safeAscii(s){
 }
 
 function friendlyName(rk,sk,ext){
-  const label={
-    report:"報告",
-    slides:"簡報",
-    extra:"補充資料"
-  }[sk]||sk;
+  const label=rk==="r3"?FINAL_UPLOAD_SLOTS.find(slot=>slot.key===sk).label
+    :{report:"報告",slides:"簡報",extra:"補充資料"}[sk]||sk;
 
   const idPart=myGroupNo||myLeaderSid||"未編號";
   const namePart=myLeaderName?("_"+myLeaderName):"";
@@ -1663,7 +1650,7 @@ $("#roundHost").addEventListener("change",async e=>{
     step="上傳檔案";
 
     const task=reference.put(file,{
-      contentType:file.type||"application/octet-stream",
+      contentType:rk==="r3"?PROJECT_DOCUMENT_TYPES[extension][1]:file.type||"application/octet-stream",
       contentDisposition:
         "inline; filename=\""+safeAscii(downloadName)+
         "\"; filename*=UTF-8''"+
